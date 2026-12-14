@@ -1,3 +1,4 @@
+import base64
 import csv
 import io
 import logging
@@ -28,7 +29,7 @@ from .config import require
 from .routes import register
 from .scenario import digest
 
-app = FastAPI(title="RecallShield", version="1.0.0")
+app = FastAPI(title="RecallShield", version="1.1.0")
 hasher = PasswordHasher()
 dummy = hasher.hash(str(uuid4()))
 attempts: defaultdict[str, deque[float]] = defaultdict(deque)
@@ -97,6 +98,13 @@ app.add_middleware(
 )
 
 
+def enabled(db, user):
+    if cfg.demo:
+        return True
+    org = find(db, d.orgs, user["organization_id"])
+    return not org["name"].startswith("Demo ")
+
+
 def login(req, body):
     with mutex:
         q = attempts[req.client.host]
@@ -112,7 +120,11 @@ def login(req, body):
             else {"id": None, "organization_id": None, "password_hash": dummy}
         )
         try:
-            ok = hasher.verify(user["password_hash"], body.password) and bool(people)
+            ok = (
+                hasher.verify(user["password_hash"], body.password)
+                and bool(people)
+                and enabled(db, user)
+            )
         except VerificationError:
             ok = False
         Context(db, user, req.state.cid).log(
@@ -141,7 +153,7 @@ def identity(db, req):
         user = d.get(db, d.users, UUID(sub))
     except (jwt.InvalidTokenError, ValueError):
         user = None
-    require(user, "Invalid or expired token", 401)
+    require(user and enabled(db, user), "Invalid or expired token", 401)
     return Context(db, user, req.state.cid)
 
 
@@ -156,7 +168,7 @@ def ingest(ctx, body):
     db = ctx.db
     if body.mode == "HISTORICAL" and cfg.mock:
         a = c.AlertInput.model_validate_json(
-            Path(__file__).with_name("historical.json").read_text()
+            (Path(__file__).resolve().parents[1] / "historical.json").read_text()
         )
         result = c.EntityResolutionResult(
             batch_id=None, confidence=0, ambiguous=True, reference=a.evidence.reference
@@ -359,6 +371,26 @@ def dispatch(request, path, id=None, body=None, page=None, size=None, file=None)
             )
         if path == "documents/upload":
             return upload(ctx, file)
+        if path == "documents/{id}/content":
+            row = ctx.scoped(find(db, d.docs, id))
+            ctx.log("read_evidence", d.docs, id)
+            return c.Extract(
+                document_id=id,
+                sha256=row["sha256"],
+                media_type=row["media_type"],
+                content_base64=base64.b64encode(row["content"]).decode(),
+            )
+        if path == "tasks/{id}/history":
+            ctx.scoped(find(db, d.tasks, id))
+            return c.EvidenceHistory(
+                movements=[
+                    public(c.MovementRecord, m)
+                    for m in sorted(
+                        d.rows(db, d.moves, d.moves.c.task_id == id),
+                        key=lambda r: r["created_at"],
+                    )
+                ]
+            )
         if path == "documents/{id}":
             return document(db, ctx.scoped(find(db, d.docs, id)))
         if path == "jobs/{id}":
@@ -390,6 +422,12 @@ def dispatch(request, path, id=None, body=None, page=None, size=None, file=None)
             )
             return public(c.RecallCase, find(db, d.cases, id))
         ctx.authorize(ctx.staff)
+        if path == "alerts/{id}/resolution":
+            return find(db, d.alerts, id)["resolution"]
+        if path == "recalls/{id}/trace" and request.method == "GET":
+            trace = find(db, d.cases, id)["trace"]
+            require(trace, "Trace first")
+            return trace
         if path == "demo/run":
             ctx.authorize(cfg.demo)
             return client.call("simulations/run", body, ctx.cid)

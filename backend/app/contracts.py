@@ -260,6 +260,14 @@ class Movement(Decision):
     document_id: UUID
 
 
+class MovementRecord(Movement, Entity):
+    state: Literal["SUBMITTED", "VERIFIED", "REJECTED"]
+
+
+class EvidenceHistory(Model):
+    movements: list[MovementRecord]
+
+
 class InventoryDisposition(Model):
     disposition: Bucket
     quantity: Qty
@@ -362,6 +370,10 @@ pages = {
     "tasks": RecallTask,
 }
 gets = {
+    "documents/{id}/content": Extract,
+    "alerts/{id}/resolution": EntityResolutionResult,
+    "tasks/{id}/history": EvidenceHistory,
+    "recalls/{id}/trace": TraceResult,
     "auth/me": User,
     "dashboard/summary": Dashboard,
     "alerts/{id}": RegulatoryAlert,

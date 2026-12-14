@@ -18,7 +18,7 @@ def write(path, data):
     )
 
 
-api = FastAPI(title="RecallShield", version="1.0.0")
+api = FastAPI(title="RecallShield", version="1.1.0")
 register(api, None, True)
 spec = api.openapi()
 pairs = scenario()

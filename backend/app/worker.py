@@ -188,10 +188,9 @@ def escalate():
     from uuid import uuid4
 
     with d.engine.begin() as db:
-        admins = d.rows(db, d.users, d.users.c.role == "ADMIN")
-        if not admins:
-            return
-        ctx = Context(db, admins[0], uuid4())
+        ctx = Context(
+            db, {"id": None, "organization_id": None, "role": "ADMIN"}, uuid4()
+        )
         for t in d.rows(
             db,
             d.tasks,
@@ -199,6 +198,14 @@ def escalate():
             d.tasks.c.priority != "URGENT",
             d.tasks.c.state.in_(["PENDING", "ACKNOWLEDGED", "IN_PROGRESS"]),
         ):
+            case = find(db, d.cases, t["recall_id"], True)
+            current = find(db, d.tasks, t["id"], True)
+            if (
+                case["state"] != "IN_PROGRESS"
+                or current["state"] != t["state"]
+                or current["priority"] == "URGENT"
+            ):
+                continue
             act(
                 ctx,
                 t["id"],

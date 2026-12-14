@@ -92,13 +92,15 @@ def test_db(admin):
     assert ledger.pct(1, 0) is None and ledger.pct(1, None) is None
 
 
-def test_workflow(admin):
+@pytest.fixture(scope="module")
+def workflow(admin):
     def staff(p, b=None, status=200):
         return call(p, b, admin, status)
 
     src = scenario()["alerts/ingest"][0].model_dump()
     a = staff("alerts/ingest", src)
     assert staff("alerts/ingest", src) == a
+    assert staff("alerts/" + a["id"] + "/resolution")["ambiguous"]
     staff("recalls", dict(alert_id=a["id"]), 409)
     staff("alerts/" + a["id"] + "/review", dict(decision, batch_id=str(uid(100))))
     rid = staff("recalls", dict(alert_id=a["id"]))["id"]
@@ -113,6 +115,7 @@ def test_workflow(admin):
     assert staff("jobs/" + job["id"])["state"] == "DONE"
     worker.escalate()
     assert staff(path + "graph")["edges"]
+    assert staff(path + "trace")["unknown"] == 50
     tasks = staff(path + "tasks")["items"]
     assert len(tasks) == 4 and any(t["state"] == "ESCALATED" for t in tasks)
     assert all(
@@ -174,6 +177,9 @@ def test_workflow(admin):
             if org == 4 and not step:
                 staff(p + "reject", decision)
                 call(p + "evidence", dict(m, key=str(uuid4())), token)
+            assert staff(p + "history")["movements"][-1]["document_id"] == doc["id"]
+            assert staff(docpath + "/content")["sha256"] == doc["sha256"]
+            call(docpath + "/content", token=outsider, status=403)
             staff(p + "verify", decision)
     s = summary()
     assert (
@@ -190,6 +196,7 @@ def test_workflow(admin):
     staff(path + "reopen", decision)
     assert staff("audit-logs")["total"] > 20
     assert staff("demo/run", {"seed": 42})["unknown"] == 50
+    return rid
 
 
 @pytest.mark.parametrize("path", list(scenario()))
@@ -232,3 +239,86 @@ def test_timeout(monkeypatch):
     with pytest.raises(client.Unavailable):
         client.call("graph/build", scenario()["graph/build"][0], uuid4())
     assert len(attempts) == 3
+
+
+def test_demo_disabled(admin, monkeypatch):
+    monkeypatch.setattr(config, "demo", False)
+    call("auth/me", token=admin, status=401)
+    call(
+        "auth/login",
+        dict(username="admin11", password=os.environ["DEMO_PASSWORD"]),
+        status=401,
+    )
+
+
+def test_recover_failed_extraction(admin, monkeypatch):
+    token = login("hospital10")
+    doc = call(
+        "documents/upload",
+        token=token,
+        files={"file": ("stock.csv", b"batch,count\nA,2", "text/csv")},
+    )
+    path = "documents/" + doc["id"]
+    with monkeypatch.context() as m:
+        m.setattr(config, "mock", False)
+        m.delenv("AI_URL", raising=False)
+        assert worker.once()
+    assert call(path, token=token)["status"] == "FAILED"
+    job = call(path + "/retry", decision, token)
+    assert worker.once()
+    assert call("jobs/" + job["id"], token=token)["attempts"] == 2
+    assert call(path, token=token)["status"] == "REVIEW_REQUIRED"
+
+
+def test_historical(admin):
+    from pathlib import Path
+
+    from app.contracts import AlertInput
+
+    a = AlertInput.model_validate_json(Path("historical.json").read_text())
+    source = a.evidence.model_dump(include={"source_url", "mode"})
+    result = call("alerts/ingest", source, admin)
+    assert result["batch_id"] is None and not result["verified"]
+    call("recalls", {"alert_id": result["id"]}, admin, 409)
+
+
+def test_workflow(workflow):
+    assert workflow is not None
+
+
+def test_closure_exception_and_unknown_total(workflow):
+    from fastapi import HTTPException
+
+    from app.common import Context
+    from app.contracts import Decision
+
+    with d.engine.connect() as db:
+        case = d.rows(db, d.cases)[0]
+        manager = Context(
+            db, d.rows(db, d.users, d.users.c.role == "ADMIN")[0], uuid4()
+        )
+        officer = Context(
+            db, d.rows(db, d.users, d.users.c.role == "REGULATORY_OFFICER")[0], uuid4()
+        )
+        reason = Decision(**decision)
+        d.change(db, d.batches, case["batch_id"], total=None)
+        assert ledger.summary(db, case).withdrawal_pct is None
+        with pytest.raises(HTTPException):
+            ledger.lifecycle(manager, case["id"], "submit", reason)
+        d.change(db, d.batches, case["batch_id"], total=1000)
+        line = d.rows(db, d.balances, d.balances.c.quantity > 0)[0]
+        d.change(db, d.balances, line["id"], quantity=line["quantity"] + 1)
+        with pytest.raises(HTTPException):
+            ledger.summary(db, case)
+        d.change(
+            db, d.balances, line["id"], quantity=line["quantity"], disposition="SOLD"
+        )
+        assert ledger.summary(db, case).verified_withdrawal == 1000 - line["quantity"]
+        ledger.lifecycle(manager, case["id"], "submit", reason)
+        with pytest.raises(HTTPException):
+            ledger.lifecycle(manager, case["id"], "close", reason)
+        with pytest.raises(HTTPException):
+            ledger.lifecycle(manager, case["id"], "exception", reason)
+        ledger.lifecycle(officer, case["id"], "exception", reason)
+        assert ledger.lifecycle(manager, case["id"], "close", reason).state == "CLOSED"
+        db.rollback()
