@@ -73,9 +73,6 @@ docker build -t recallsheild-ai-engine ./ai_engine
 docker run --rm -p 8001:8001 -e INTERNAL_TOKEN="your-local-token" recallsheild-ai-engine
 ```
 
-The Docker build has not been run in this Windows environment: Docker Desktop was
-installed, but its engine requires WSL, which is not installed here.
-
 ## Validation status
 
 The contract tests post the actual shared request fixtures and validate all three
@@ -83,8 +80,10 @@ responses against the shared response shapes. Current local results:
 
 - `python -m pytest -q`: 15 passed.
 - `python -m ruff check app tests`: passed.
-- Docker build: not run; Docker Desktop is installed, but its engine requires WSL,
-  which is not installed on this machine.
+- Docker image `recallsheild-ai-engine:verification` built successfully.
+- Container smoke test: `/health` returned `ok`; `/ready` returned `ready` with OCR
+  available; all three shared contract fixtures succeeded inside the container.
+- Smoke-test container was removed after verification.
 
 Run the checks with:
 
@@ -93,5 +92,3 @@ cd ai_engine
 python -m pytest -q
 python -m ruff check app tests
 ```
-
-Docker build verification remains pending until a Docker engine is available.
