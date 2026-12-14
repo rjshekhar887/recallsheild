@@ -1,0 +1,7 @@
+SYNTHETIC DEMONSTRATION DOCUMENT - NOT A GOVERNMENT OR CDSCO NOTICE
+
+Synthetic sample 0
+Batch: DEMO-0
+
+This fixture is fabricated test data. It is not a real medicine, manufacturer,
+quality alert, regulatory notice, or recall.

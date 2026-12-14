@@ -1,89 +1,89 @@
-from typing import Any
+from datetime import date
+from typing import Literal
+from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-
-class AlertIngestRequest(BaseModel):
-    source_config: dict[str, Any] | None = None
-    fixture_id: str | None = None
-    parameters: dict[str, Any] = Field(default_factory=dict)
+SHA256_PATTERN = r"^[0-9a-f]{64}$"
 
 
-class EvidenceReference(BaseModel):
-    field: str
-    source: str
-    text: str
-    location: str | None = None
-    confidence: float | None = None
+class ContractModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
 
-class RegulatoryAlert(BaseModel):
-    alert_id: str
-    medicine_name: str
-    manufacturer: str | None = None
-    batch_number: str
-    alert_type: str
-    severity: str
-    source_url: str | None = None
-    evidence: list[EvidenceReference] = Field(default_factory=list)
+class AlertIngestRequest(ContractModel):
+    source_url: str = Field(pattern=r"^https://\S+$", max_length=2048)
+    mode: Literal["LIVE", "CACHED", "HISTORICAL", "SYNTHETIC"]
 
 
-class AlertIngestResponse(BaseModel):
-    status: str
-    processing_mode: str
-    alerts: list[RegulatoryAlert]
-    source_metadata: dict[str, Any]
-    evidence_references: list[EvidenceReference]
-    document_hashes: list[str]
-    parsing_warnings: list[str]
-    duplicate_information: list[dict[str, Any]]
+class RegulatoryEvidence(ContractModel):
+    source_url: str = Field(pattern=r"^https://\S+$", max_length=2048)
+    mode: Literal["LIVE", "CACHED", "HISTORICAL", "SYNTHETIC"]
+    published: date | None
+    excerpt: str = Field(min_length=1, max_length=1024, pattern=r"\S")
+    sha256: str = Field(pattern=SHA256_PATTERN)
+    reference: str = Field(min_length=1, max_length=1024, pattern=r"\S")
 
 
-class DocumentExtractRequest(BaseModel):
-    document_reference: str | None = None
-    document_type_hint: str | None = None
-    processing_config: dict[str, Any] = Field(default_factory=dict)
+class AlertPayload(ContractModel):
+    classification: Literal["QUALITY_ALERT", "RECALL_INSTRUCTION"]
+    product_name: str = Field(min_length=1, max_length=1024, pattern=r"\S")
+    batch_number: str = Field(min_length=1, max_length=1024, pattern=r"\S")
+    evidence: RegulatoryEvidence
 
 
-class DocumentExtractResponse(BaseModel):
-    status: str
-    processing_mode: str
-    document_type: str
-    extracted_fields: dict[str, Any]
-    line_items: list[dict[str, Any]]
-    source_evidence: list[EvidenceReference]
-    uncertainty: dict[str, Any]
-    validation_warnings: list[str]
-    review_required: bool
+class AlertIngestResponse(AlertPayload):
+    pass
 
 
-class ExtractedMedicine(BaseModel):
-    medicine_name: str | None = None
-    manufacturer: str | None = None
-    batch_number: str | None = None
-    quantity: int | float | None = None
-    quantity_unit: str | None = None
+class DocumentExtractRequest(ContractModel):
+    document_id: UUID
+    media_type: Literal["image/jpeg", "image/png", "application/pdf", "text/csv"]
+    content_base64: str = Field(max_length=6_990_508)
+    sha256: str = Field(pattern=SHA256_PATTERN)
 
 
-class EntityResolveRequest(BaseModel):
-    extracted_records: list[ExtractedMedicine]
-    candidate_canonical_products: list[dict[str, Any]] = Field(default_factory=list)
-    matching_config: dict[str, Any] = Field(default_factory=dict)
+class ExtractedField(ContractModel):
+    name: str = Field(min_length=1, max_length=1024, pattern=r"\S")
+    original: str = Field(min_length=1, max_length=1024, pattern=r"\S")
+    normalized: str | None
+    confidence: float = Field(ge=0, le=1)
+    reference: str = Field(min_length=1, max_length=1024, pattern=r"\S")
 
 
-class ResolutionResult(BaseModel):
-    input_record: dict[str, Any]
-    resolved_product: dict[str, Any] | None = None
-    candidate_rankings: list[dict[str, Any]]
-    match_classification: str
-    supporting_fields: list[str]
-    conflicting_fields: list[str]
-    evidence_references: list[EvidenceReference]
-    uncertainty_score: float
-    review_recommendation: str
+class ExtractedRecord(ContractModel):
+    document_id: UUID
+    fields: list[ExtractedField] = Field(min_length=1)
 
 
-class EntityResolveResponse(BaseModel):
-    status: str
-    processing_mode: str
-    results: list[ResolutionResult]
+class DocumentExtractResponse(ContractModel):
+    records: list[ExtractedRecord] = Field(min_length=1)
+
+
+class CandidateProduct(ContractModel):
+    id: UUID
+    manufacturer_id: UUID
+    name: str = Field(min_length=1, max_length=1024, pattern=r"\S")
+    strength: str = Field(min_length=1, max_length=1024, pattern=r"\S")
+    dosage_form: str = Field(min_length=1, max_length=1024, pattern=r"\S")
+    packaging: str = Field(min_length=1, max_length=1024, pattern=r"\S")
+
+
+class CandidateBatch(ContractModel):
+    id: UUID
+    batch_number: str = Field(min_length=1, max_length=1024, pattern=r"\S")
+    product: CandidateProduct
+    total: int | None = Field(default=None, ge=0)
+    unit: str = Field(min_length=1, max_length=1024, pattern=r"\S")
+
+
+class EntityResolveRequest(ContractModel):
+    alert: AlertPayload
+    candidates: list[CandidateBatch] = Field(max_length=500)
+
+
+class EntityResolveResponse(ContractModel):
+    batch_id: UUID | None
+    confidence: float = Field(ge=0, le=1)
+    reference: str
+    ambiguous: bool

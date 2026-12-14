@@ -1,27 +1,32 @@
-import shutil
+import base64
+import csv
+import hashlib
+import hmac
+import io
 from pathlib import Path
 from uuid import uuid4
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
 
 from .core.config import get_settings
+from .entity_resolution.matcher import resolve_contract
 from .extraction.document_processing import (
     classify_document,
     extract_text,
-    parse_csv_inventory,
     parse_structured_text,
 )
 from .ingestion.fixture_adapter import load_historical_fixture
 from .ocr.tesseract_adapter import TesseractOCR
-from .entity_resolution.matcher import resolve_record
 from .schemas.models import (
     AlertIngestRequest,
     AlertIngestResponse,
+    DocumentExtractRequest,
     DocumentExtractResponse,
-    EvidenceReference,
     EntityResolveRequest,
     EntityResolveResponse,
-    RegulatoryAlert,
+    ExtractedField,
+    ExtractedRecord,
 )
 
 settings = get_settings()
@@ -29,6 +34,54 @@ app = FastAPI(title="RecallShield AI Intelligence Engine", version="0.1.0")
 ocr = TesseractOCR()
 UPLOAD_DIRECTORY = Path(settings.cache_directory) / "uploads"
 UPLOAD_DIRECTORY.mkdir(parents=True, exist_ok=True)
+
+MEDIA_SUFFIXES = {
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "application/pdf": ".pdf",
+    "text/csv": ".csv",
+}
+CSV_FIELD_NAMES = {
+    "batch": "batch",
+    "batch_number": "batch",
+    "product_name": "product_name",
+    "medicine_name": "medicine_name",
+    "medicine": "medicine_name",
+    "manufacturer": "manufacturer",
+    "quantity": "quantity",
+}
+
+
+@app.middleware("http")
+async def limit_request_size(request: Request, call_next):
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            request_size = int(content_length)
+        except ValueError:
+            return JSONResponse(status_code=400, content={"detail": "Invalid content length"})
+        max_request_bytes = (settings.max_document_bytes * 4 // 3) + 16_384
+        if request_size > max_request_bytes:
+            return JSONResponse(status_code=413, content={"detail": "Request exceeds size limit"})
+    return await call_next(request)
+
+
+def require_internal_token(authorization: str | None = Header(default=None)):
+    if not settings.internal_token:
+        raise HTTPException(status_code=503, detail="Internal token is not configured")
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(
+            status_code=401,
+            detail="Bearer token required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    supplied_token = authorization.removeprefix("Bearer ").strip()
+    if not hmac.compare_digest(supplied_token, settings.internal_token):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid bearer token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
 
 @app.get("/health")
@@ -38,113 +91,121 @@ def health():
 
 @app.get("/ready")
 def ready():
+    available = ocr.available and bool(settings.internal_token)
     return {
-        "status": "ready" if ocr.available else "degraded",
+        "status": "ready" if available else "degraded",
         "ai_provider": settings.ai_provider,
         "ai_available": bool(settings.ai_provider == "mock" or settings.gemini_api_key),
         "ocr_provider": settings.ocr_provider,
         "ocr_available": ocr.available,
+        "internal_auth_configured": bool(settings.internal_token),
         "mock_mode": settings.mock_mode,
-        "processing_limits": {"maximum_items": settings.processing_limit},
+        "processing_limits": {"max_document_bytes": settings.max_document_bytes},
     }
 
 
-@app.post("/internal/v1/alerts/ingest", response_model=AlertIngestResponse)
+@app.post(
+    "/internal/v1/alerts/ingest",
+    response_model=AlertIngestResponse,
+    dependencies=[Depends(require_internal_token)],
+)
 def ingest_alert(request: AlertIngestRequest):
-    fixture_id = request.fixture_id or "cdsco_amoxicillin_rx48291"
+    fixture = load_historical_fixture()
+    alert = fixture["alert"]
+    evidence = alert["evidence"]
+    if request.source_url != evidence["source_url"] or request.mode != evidence["mode"]:
+        raise HTTPException(status_code=404, detail="No allowlisted regulatory source matches")
+    if hashlib.sha256(evidence["excerpt"].encode("utf-8")).hexdigest() != evidence["sha256"]:
+        raise HTTPException(status_code=500, detail="Regulatory fixture digest mismatch")
+    return alert
+
+
+def _csv_record_fields(row: dict[str, str | None], row_number: int) -> list[ExtractedField]:
+    fields = []
+    for column_number, (header, value) in enumerate(row.items(), start=1):
+        if not header or value is None or not value.strip():
+            continue
+        normalized_header = header.strip().lower().replace(" ", "_")
+        name = CSV_FIELD_NAMES.get(normalized_header)
+        if name is None:
+            continue
+        original = value.strip()
+        normalized = original.upper() if name == "batch" else original
+        fields.append(ExtractedField(
+            name=name,
+            original=original,
+            normalized=normalized,
+            confidence=0.8,
+            reference=f"csv/{row_number}/{column_number}",
+        ))
+    return fields
+
+
+@app.post(
+    "/internal/v1/documents/extract",
+    response_model=DocumentExtractResponse,
+    dependencies=[Depends(require_internal_token)],
+)
+def extract_document(request: DocumentExtractRequest):
     try:
-        fixture = load_historical_fixture(fixture_id)
-    except FileNotFoundError as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
+        content = base64.b64decode(request.content_base64, validate=True)
+    except (ValueError, base64.binascii.Error) as error:
+        raise HTTPException(status_code=422, detail="content_base64 is invalid") from error
+    if len(content) > settings.max_document_bytes:
+        raise HTTPException(status_code=413, detail="Document exceeds configured size limit")
+    digest = hashlib.sha256(content).hexdigest()
+    if not hmac.compare_digest(digest, request.sha256):
+        raise HTTPException(status_code=422, detail="Document digest mismatch")
 
-    evidence = [
-        EvidenceReference(**item)
-        for item in fixture.get("evidence", [])
-    ]
-    alerts = [
-        RegulatoryAlert(
-            alert_id=alert["alert_id"],
-            medicine_name=alert["medicine_name"],
-            manufacturer=alert.get("manufacturer"),
-            batch_number=alert["batch_number"],
-            alert_type=alert["alert_type"],
-            severity=alert["severity"],
-            source_url=alert.get("source_url"),
-            evidence=evidence,
-        )
-        for alert in fixture["alerts"]
-    ]
-    return AlertIngestResponse(
-        status="completed",
-        processing_mode="mock_fixture" if settings.mock_mode else "fixture",
-        alerts=alerts,
-        source_metadata={
-            "fixture_id": fixture_id,
-            "source": fixture["source"],
-            "published_at": fixture.get("published_at"),
-        },
-        evidence_references=evidence,
-        document_hashes=fixture.get("document_hashes", []),
-        parsing_warnings=fixture.get("parsing_warnings", []),
-        duplicate_information=[],
-    )
+    if request.media_type == "text/csv":
+        try:
+            text = content.decode("utf-8-sig")
+        except UnicodeDecodeError as error:
+            raise HTTPException(status_code=422, detail="CSV document must be UTF-8") from error
+        records = []
+        for row_number, row in enumerate(csv.DictReader(io.StringIO(text)), start=2):
+            fields = _csv_record_fields(row, row_number)
+            if fields:
+                records.append(ExtractedRecord(document_id=request.document_id, fields=fields))
+        if not records:
+            raise HTTPException(status_code=422, detail="CSV has no extractable records")
+        return DocumentExtractResponse(records=records)
 
-
-@app.post("/internal/v1/documents/extract", response_model=DocumentExtractResponse)
-async def extract_document(
-    document_type_hint: str | None = None,
-    document: UploadFile = File(...),
-):
-    suffix = Path(document.filename or "document").suffix.lower() or ".txt"
-    temporary_path = UPLOAD_DIRECTORY / f"{uuid4().hex}{suffix}"
-    with temporary_path.open("wb") as output:
-        shutil.copyfileobj(document.file, output)
-
+    temporary_path = UPLOAD_DIRECTORY / f"{uuid4().hex}{MEDIA_SUFFIXES[request.media_type]}"
     try:
-        text, source_format, confidence = extract_text(temporary_path, document_type_hint)
-        document_type = classify_document(text, document_type_hint)
-        if suffix == ".csv":
-            fields, line_items, warnings = parse_csv_inventory(temporary_path)
-        else:
-            fields, line_items, warnings = parse_structured_text(text, document_type)
-        evidence = []
-        for field, value in fields.items():
-            if value is not None:
-                evidence.append(EvidenceReference(
-                    field=field,
-                    source=f"{source_format}:{document.filename}",
-                    text=str(value),
-                    confidence=confidence,
-                ))
-        uncertainty = {
-            "ocr_confidence": confidence,
-            "missing_fields": [key for key, value in fields.items() if value is None],
-        }
-        return DocumentExtractResponse(
-            status="completed",
-            processing_mode="local_deterministic",
-            document_type=document_type,
-            extracted_fields=fields,
-            line_items=line_items,
-            source_evidence=evidence,
-            uncertainty=uncertainty,
-            validation_warnings=warnings,
-            review_required=bool(warnings or confidence < 0.75),
-        )
+        temporary_path.write_bytes(content)
+        text, source_format, confidence = extract_text(temporary_path)
+        document_type = classify_document(text)
+        fields, _, warnings = parse_structured_text(text, document_type)
+        extracted = [
+            ExtractedField(
+                name=name,
+                original=str(value),
+                normalized=str(value).strip().upper() if name == "batch_number" else str(value).strip(),
+                confidence=confidence,
+                reference=f"{source_format}/1",
+            )
+            for name, value in fields.items()
+            if value is not None
+        ]
+        if not extracted:
+            raise HTTPException(status_code=422, detail="Document contained no extractable fields")
+        return DocumentExtractResponse(records=[
+            ExtractedRecord(document_id=request.document_id, fields=extracted)
+        ])
     except RuntimeError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     finally:
         temporary_path.unlink(missing_ok=True)
 
 
-@app.post("/internal/v1/entities/resolve", response_model=EntityResolveResponse)
+@app.post(
+    "/internal/v1/entities/resolve",
+    response_model=EntityResolveResponse,
+    dependencies=[Depends(require_internal_token)],
+)
 def resolve_entities(request: EntityResolveRequest):
-    results = [
-        resolve_record(record.model_dump(exclude_none=False), request.candidate_canonical_products)
-        for record in request.extracted_records
-    ]
-    return EntityResolveResponse(
-        status="completed",
-        processing_mode="deterministic_resolution",
-        results=results,
+    return resolve_contract(
+        request.alert.model_dump(mode="json"),
+        [candidate.model_dump(mode="json") for candidate in request.candidates],
     )

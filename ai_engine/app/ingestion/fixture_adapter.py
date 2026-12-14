@@ -1,12 +1,12 @@
 import json
 from pathlib import Path
 
-FIXTURE_DIRECTORY = Path(__file__).resolve().parents[3] / "data" / "regulatory"
+FIXTURE_DIRECTORY = Path(__file__).resolve().parents[2] / "data" / "regulatory"
 
 
-def load_historical_fixture(fixture_id: str) -> dict:
-    fixture_path = FIXTURE_DIRECTORY / f"{fixture_id}.json"
+def load_historical_fixture() -> dict:
+    fixture_path = FIXTURE_DIRECTORY / "synthetic_alert.json"
     if not fixture_path.exists():
-        raise FileNotFoundError(f"Unknown regulatory fixture: {fixture_id}")
+        raise FileNotFoundError("Synthetic regulatory fixture is missing")
     with fixture_path.open("r", encoding="utf-8") as fixture:
         return json.load(fixture)

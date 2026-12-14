@@ -28,3 +28,21 @@ def test_csv_inventory_extraction(tmp_path: Path):
     assert line_items[0]["batch_number"] == "RX-48291"
     assert line_items[0]["quantity"] == 120
     assert warnings == []
+
+
+def test_batch_number_suffix_is_not_inferred_as_invoice_quantity():
+    text = "Invoice\nAmoxicillin Batch: RX-48291"
+
+    _, line_items, _ = parse_structured_text(text, "pharmaceutical_invoice")
+
+    assert line_items[0]["batch_number"] == "RX-48291"
+    assert line_items[0]["quantity"] is None
+
+
+def test_invoice_quantity_requires_an_explicit_quantity_label():
+    text = "Invoice\nAmoxicillin Batch: RX-48291 Qty: 24"
+
+    _, line_items, _ = parse_structured_text(text, "pharmaceutical_invoice")
+
+    assert line_items[0]["batch_number"] == "RX-48291"
+    assert line_items[0]["quantity"] == 24

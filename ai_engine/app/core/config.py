@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -12,6 +13,8 @@ class Settings(BaseSettings):
     regulatory_source_config: str = "data/regulatory"
     cache_directory: str = ".cache"
     mock_mode: bool = True
+    internal_token: str = ""
+    max_document_bytes: int = Field(default=5_242_880, gt=0)
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 

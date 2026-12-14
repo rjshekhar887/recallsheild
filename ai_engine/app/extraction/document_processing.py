@@ -71,10 +71,14 @@ def parse_structured_text(text: str, document_type: str) -> tuple[dict, list, li
             batch = BATCH_PATTERN.search(line)
             medicine = MEDICINE_PATTERN.search(line)
             if batch or medicine:
-                quantities = re.findall(r"\b(\d+(?:\.\d+)?)\b", line)
+                quantity_match = re.search(
+                    r"(?i)\b(?:qty|quantity|stock)\s*[:=]\s*(\d+(?:\.\d+)?)\b",
+                    line,
+                )
                 quantity = None
-                if quantities:
-                    quantity = float(quantities[-1]) if "." in quantities[-1] else int(quantities[-1])
+                if quantity_match:
+                    quantity_text = quantity_match.group(1)
+                    quantity = float(quantity_text) if "." in quantity_text else int(quantity_text)
                 line_items.append({
                     "medicine_name": medicine.group(1).title() if medicine else None,
                     "batch_number": batch.group(1).upper() if batch else None,

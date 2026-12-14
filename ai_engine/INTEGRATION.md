@@ -2,110 +2,96 @@
 
 ## Module overview
 
-The AI engine exposes local, evidence-grounded processing for:
+The AI Engine is a private FastAPI service on port `8001`. It performs deterministic
+regulatory fixture ingestion, bounded document extraction, and uncertainty-aware
+batch resolution. It does not access the shared database.
 
-- Historical regulatory alert fixture ingestion.
-- PDF, text, CSV, and image document processing.
-- Pharmaceutical field and line-item extraction.
-- Uncertainty-aware medicine/batch/manifest resolution.
-- Health, readiness, and offline status reporting.
+## Shared internal API
 
-The engine does not access or modify a shared database.
+All `/internal/v1/*` endpoints require `Authorization: Bearer $INTERNAL_TOKEN`.
+Request and response payloads follow the shared v1 contracts from the backend
+feature branch. The current `develop` branch does not yet include those contracts;
+the shared fixtures are vendored under `tests/fixtures/shared-*.json` for contract
+tests.
 
-## Architecture
+### `GET /health` and `GET /ready`
 
-- FastAPI service on port `8001`
-- Pydantic v2 schemas
-- Deterministic fixture and parsing pipeline
-- Optional Tesseract OCR adapter
-- Optional Gemini HTTP adapter
-- RapidFuzz identity matching
+Health reports liveness. Readiness reports OCR and internal-token configuration.
 
-## API endpoints
+### `POST /internal/v1/alerts/ingest`
 
-### GET /health
+Accepts `source_url` and `mode`. The only currently supported source is the
+explicitly synthetic demonstration alert at `https://example.invalid/synthetic`.
+Its excerpt digest is verified before returning the shared `AlertInput` shape.
+Unknown sources/modes are rejected; there is no arbitrary fixture path selection.
 
-Returns service liveness.
+### `POST /internal/v1/documents/extract`
 
-### GET /ready
+Accepts the shared JSON request with `document_id`, `media_type`, `content_base64`,
+and `sha256`. The decoded bytes are size-limited and their SHA-256 digest is checked.
+Returns the shared `Extraction` shape with document IDs, extracted fields,
+confidence, and source references. CSV quantities are read only from explicit
+quantity columns; invoice text quantities require a `Qty`, `Quantity`, or `Stock`
+label.
 
-Reports OCR/AI availability and mock mode.
+### `POST /internal/v1/entities/resolve`
 
-### POST /internal/v1/alerts/ingest
+Accepts the shared `alert` and bounded `candidates` fields, and returns
+`batch_id`, `confidence`, `reference`, and `ambiguous`. Equal-ranked candidates
+are kept ambiguous and do not receive a selected batch ID. Results are marked for
+review because the current contract does not provide strength in the alert.
 
-Request:
+## Configuration and limits
 
-```json
-{"fixture_id":"cdsco_amoxicillin_rx48291"}
+See `.env.example`.
+
+- `INTERNAL_TOKEN`: must match the backend `INTERNAL_TOKEN`.
+- `MAX_DOCUMENT_BYTES`: decoded upload limit; default 5 MiB.
+- `AI_PROVIDER`, `GEMINI_API_KEY`, `GEMINI_MODEL`: optional AI provider settings.
+- `OCR_PROVIDER`: local Tesseract adapter setting.
+- `CACHE_DIRECTORY`: temporary document storage.
+- `MOCK_MODE`: reports fixture/demo operation; it does not silently replace live AI.
+
+## Synthetic regulatory data
+
+`data/regulatory/synthetic_alert.json` is a clearly marked fabricated demonstration
+record, not a CDSCO or government notice. The supporting document is included under
+`data/regulatory/source_documents/`; its excerpt SHA-256 is checked at ingestion.
+Both files are inside the Docker build context.
+
+## Run and build
+
+```powershell
+cd ai_engine
+python -m pip install -r requirements.txt
+$env:INTERNAL_TOKEN = "set-the-same-value-as-the-backend"
+python -m uvicorn app.main:app --host 0.0.0.0 --port 8001
 ```
-
-### POST /internal/v1/documents/extract
-
-Multipart upload using field name `document`, with optional `document_type_hint`.
-
-### POST /internal/v1/entities/resolve
-
-Request:
-
-```json
-{
-  "extracted_records":[
-    {"medicine_name":"Amoxicillin","manufacturer":"MediCore Pharmaceuticals","batch_number":"RX-48291"}
-  ],
-  "candidate_canonical_products":[
-    {"medicine_name":"Amoxicillin","manufacturer":"MediCore Pharmaceuticals","batch_number":"RX-48291"}
-  ]
-}
-```
-
-## Environment variables
-
-See `ai_engine/.env.example`.
-
-- `AI_PROVIDER`
-- `GEMINI_API_KEY`
-- `GEMINI_MODEL`
-- `OCR_PROVIDER`
-- `PROCESSING_LIMIT`
-- `REGULATORY_SOURCE_CONFIG`
-- `CACHE_DIRECTORY`
-- `MOCK_MODE`
-
-## Docker
 
 ```powershell
 docker build -t recallsheild-ai-engine ./ai_engine
-docker run --rm -p 8001:8001 recallsheild-ai-engine
+docker run --rm -p 8001:8001 -e INTERNAL_TOKEN="your-local-token" recallsheild-ai-engine
 ```
 
-## Offline and mock behavior
+The Docker build has not been run in this Windows environment: Docker Desktop was
+installed, but its engine requires WSL, which is not installed here.
 
-The checked-in historical fixture at `data/regulatory/cdsco_amoxicillin_rx48291.json`
-allows the alert ingestion demonstration without network access. OCR and Gemini
-availability are reported through `/ready`. Gemini is not used as a fallback for
-deterministic parsing.
+## Validation status
 
-## Contract status
+The contract tests post the actual shared request fixtures and validate all three
+responses against the shared response shapes. Current local results:
 
-No `contracts/openapi.yaml` was present in the repository. Endpoint names and field
-names should be validated against the team lead's authoritative contract before merge.
+- `python -m pytest -q`: 15 passed.
+- `python -m ruff check app tests`: passed.
+- Docker build: not run; Docker Desktop is installed, but its engine requires WSL,
+  which is not installed on this machine.
 
-## Actual validation
-
-- Python: 3.13.7
-- Tests: 8 passed
-- Ruff: all checks passed
-- Runtime smoke test:
-  - `/health` returned `ok`
-  - `/ready` returned `degraded` because Tesseract was not available on the local host
-  - Historical fixture ingestion returned batch `RX-48291`
-- OCR in this environment requires the Tesseract executable or a Docker image
-  containing `tesseract-ocr`.
-
-## Test commands
+Run the checks with:
 
 ```powershell
 cd ai_engine
 python -m pytest -q
 python -m ruff check app tests
 ```
+
+Docker build verification remains pending until a Docker engine is available.

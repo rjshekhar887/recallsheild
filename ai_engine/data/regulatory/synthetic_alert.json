@@ -1,0 +1,16 @@
+{
+  "alert": {
+    "classification": "QUALITY_ALERT",
+    "product_name": "Synthetic sample 0",
+    "batch_number": "DEMO-0",
+    "evidence": {
+      "source_url": "https://example.invalid/synthetic",
+      "mode": "SYNTHETIC",
+      "published": null,
+      "excerpt": "Synthetic sample 0 DEMO-0",
+      "sha256": "a7b3140fd9c7bf3d57aa0ff2b8f9a6f796a8dd46003403ab10cbf66d5690e70d",
+      "reference": "synthetic/p1"
+    }
+  },
+  "source_document": "source_documents/synthetic_alert.txt"
+}
