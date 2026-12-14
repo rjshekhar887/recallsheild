@@ -340,7 +340,7 @@ class PaginatedResponse(Model, Generic[T]):
     size: Positive
 
 
-internal = {
+internal: dict[str, tuple[type[Model], type[Model]]] = {
     "alerts/ingest": (Ingest, AlertInput),
     "documents/extract": (Extract, Extraction),
     "entities/resolve": (Resolve, EntityResolutionResult),

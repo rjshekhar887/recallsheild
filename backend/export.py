@@ -1,12 +1,13 @@
 import json
 from pathlib import Path
 
-from app import contracts as c
-from app.routes import register
-from app.scenario import scenario, uid
 from fastapi import FastAPI
 from jsonschema import Draft202012Validator as Validator
 from openapi_spec_validator import validate
+
+from app import contracts as c
+from app.routes import register
+from app.scenario import scenario, uid
 
 root = Path(__file__).resolve().parents[1] / "contracts"
 

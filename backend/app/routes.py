@@ -56,7 +56,7 @@ def register(api: FastAPI, dispatch, private=False):
     for p, t in c.gets.items():
         add(p, "GET", t)
     for p, t in c.pages.items():
-        add(p, "GET", c.PaginatedResponse[t], page=True)
+        add(p, "GET", c.PaginatedResponse.__class_getitem__(t), page=True)
     for p, (a, b) in c.posts.items():
         add(p, "POST", b, a)
     if private:
