@@ -1,0 +1,51 @@
+{
+  "source": "CDSCO historical quality alert fixture",
+  "published_at": "2026-01-15",
+  "document_hashes": [
+    "sha256:fixture-cdsco-amoxicillin-rx48291"
+  ],
+  "parsing_warnings": [],
+  "alerts": [
+    {
+      "alert_id": "CDSCO-2026-ALERT-018",
+      "medicine_name": "Amoxicillin",
+      "manufacturer": "MediCore Pharmaceuticals",
+      "batch_number": "RX-48291",
+      "alert_type": "quality_failure",
+      "severity": "critical",
+      "source_url": "https://cdsco.gov.in/",
+      "evidence": [
+        {
+          "field": "medicine_name",
+          "source": "historical_alert_fixture",
+          "text": "Amoxicillin",
+          "location": "section 2",
+          "confidence": 1.0
+        },
+        {
+          "field": "batch_number",
+          "source": "historical_alert_fixture",
+          "text": "RX-48291",
+          "location": "table 1",
+          "confidence": 1.0
+        }
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "field": "medicine_name",
+      "source": "historical_alert_fixture",
+      "text": "Amoxicillin",
+      "location": "section 2",
+      "confidence": 1.0
+    },
+    {
+      "field": "batch_number",
+      "source": "historical_alert_fixture",
+      "text": "RX-48291",
+      "location": "table 1",
+      "confidence": 1.0
+    }
+  ]
+}
