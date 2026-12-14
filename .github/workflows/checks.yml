@@ -42,6 +42,7 @@ jobs:
           docker compose --profile full config -q
           docker compose up --build -d --wait --wait-timeout 240
           curl -fsS http://localhost:8000/ready
+          docker compose exec -T backend python scripts/demo.py
           docker compose down
       - run: pipx run pip-audit -r backend/requirements.txt
   peers:

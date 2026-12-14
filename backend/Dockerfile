@@ -4,6 +4,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && useradd --create-home core
 COPY app app
+COPY scripts scripts
 COPY migrations migrations
 COPY historical.json alembic.ini ./
 USER core

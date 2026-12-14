@@ -1,0 +1,17 @@
+# Architecture and database
+The browser uses only the core API. SQLAlchemy Core defines 19 PostgreSQL tables in backend/app/db.py. The initial Alembic revision creates constraints, foreign keys and indexes. Add subsequent revisions for schema changes. Review generated check constraints manually.
+
+- Organizations own users, inventory snapshots and uploaded bytes. Products combine manufacturer, canonical name, strength, form and packaging. A product and batch number identify a batch. Importers must supply canonical product attributes in the same units.
+- Alerts have independent source evidence and a proposed resolution. Uploaded document fields retain original and normalized text, source references and confidence. Review never creates stock automatically.
+- Distribution transactions represent transfers. Inventory snapshots describe holdings. The case ledger starts from validated final locations and an explicit discrepancy, never gross transfer sums. Supply-chain output is persisted on the case.
+- Tasks own current disposition balances and movement records. A PostgreSQL transaction locks the case before task writes. Replays use a unique movement UUID. A rejected movement restores the previous verification split. Combined balances must equal task quantity. Each evidence document supports one non-rejected movement.
+- Recall events refer to application audit rows. The application exposes no audit update route. Database administrators retain control of the data.
+- The worker locks a pending job with SKIP LOCKED, processes it in a savepoint, and commits either a completed result or a failed status. Process death rolls back the claim. RUNNING and PROCESSING are transaction-local. Consumers may observe PENDING until commit. Use POST jobs/{id}/retry for failed jobs. Dispatch consumers must deduplicate notification IDs after interrupted transactions. Deadline scans run when the queue drains. Automatic events use a null actor and a system reference.
+
+## Metrics
+All quantities use batch units. Confirmed and accounted are the sum of matched holdings with a documented disposition, including awaiting action and sold. Potential holdings stay outside this sum. Unaccounted equals total less confirmed and potential. A trace gap is assigned to the manufacturer for investigation. A manufacturer already holding a location plus an unknown gap requires separate assignment support and fails closed.
+
+Reconciliation and withdrawal percentages divide accounted and verified withdrawn units respectively by batch total. Verified withdrawal includes only quarantined, returned or destroyed quantities with accepted evidence. Null or zero total yields null percentages. Acknowledgement and verified-task percentages divide responding and fully verified tasks respectively by assigned tasks. The current model uses one task per stakeholder per case. No tasks yields null percentages. Pending includes every nonverified task. Overdue counts pending tasks past deadline.
+
+## Acceptance
+Before merging, regenerate contracts, check migrations, lint, type-check and run the database workflow. Test clean Compose startup and job recovery. Once peer Dockerfiles exist run the full profile, confirm service health, review real OCR against its source, compare trace output to known holdings, test UI role boundaries, and repeat the demo with real internal HTTP in demo mode. Confirm that no notification leaves the system. Record any remaining failures on the PR before approval.

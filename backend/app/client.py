@@ -25,7 +25,9 @@ def ready():
     if not cfg.mock:
         for ai in [True, False]:
             try:
-                httpx.get(base(ai) + "/health", timeout=cfg.timeout).raise_for_status()
+                httpx.get(
+                    base(ai) + "/health", trust_env=False, timeout=cfg.timeout
+                ).raise_for_status()
             except httpx.HTTPError:
                 raise Unavailable("Health check failed") from None
 
@@ -75,6 +77,7 @@ def call(path: str, payload: c.Model, correlation) -> c.Model:
                 url,
                 json=request.model_dump(mode="json"),
                 headers=headers,
+                trust_env=False,
                 timeout=cfg.timeout,
             )
             r.raise_for_status()
