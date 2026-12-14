@@ -1,0 +1,72 @@
+name: RecallShield checks
+on: [pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: rs_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["127.0.0.1:5432:5432"]
+        options: --health-cmd="pg_isready -U postgres" --health-interval=5s --health-retries=10
+    env:
+      DATABASE_URL: postgresql+psycopg://postgres@127.0.0.1/rs_test
+      DEMO_MODE: "true"
+      MOCK_SERVICES: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          for key in JWT_SECRET POSTGRES_PASSWORD DEMO_PASSWORD INTERNAL_TOKEN; do
+            echo "$key=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+          done
+      - working-directory: backend
+        run: |
+          pip install -r requirements.txt
+          pip check
+          ruff check .
+          ruff format --check .
+          mypy app
+          python export.py
+          git diff --exit-code ../contracts
+          alembic upgrade head
+          alembic check
+          python -m pytest -q
+      - run: |
+          docker compose --profile full config -q
+          docker compose up --build -d --wait --wait-timeout 240
+          curl -fsS http://localhost:8000/ready
+          docker compose down
+      - run: pipx run pip-audit -r backend/requirements.txt
+  peers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: |
+          for dir in ai_engine supply_chain; do
+            if test -f "$dir/requirements.txt"; then
+              (cd "$dir"; python -m venv .venv; .venv/bin/pip install -r requirements.txt; .venv/bin/python -m pytest)
+            fi
+          done
+          if test -f frontend/package.json; then
+            (cd frontend; npm ci; npx --no-install tsc --noEmit; npm run build)
+          fi
+          if test -f frontend/Dockerfile && test -f ai_engine/Dockerfile && test -f supply_chain/Dockerfile; then
+            export DEMO_MODE=true MOCK_SERVICES=false
+            for key in JWT_SECRET POSTGRES_PASSWORD DEMO_PASSWORD INTERNAL_TOKEN; do export "$key=$(openssl rand -hex 32)"; done
+            docker compose --profile full up --build -d --wait --wait-timeout 300
+            curl -fsS http://localhost:8000/ready
+            curl -fsS http://localhost:3000/ > /dev/null
+          fi
