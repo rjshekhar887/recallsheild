@@ -1,516 +1,232 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import {
-  ApiError,
-  clearAccessToken,
-  createRecall,
-  getAccessToken,
-  getDashboard,
-  getCurrentUser,
-  getAlerts,
-  getRecalls,
-  getInventory,
-  getTasks,
-  getNotifications,
-  getAuditLogs,
-  uploadDocument,
-  type Dashboard,
-  type User,
+  ApiError, clearAccessToken, createRecall, getAccessToken, getAlertResolution,
+  getAlerts, getCurrentUser, getDashboard, getDocument, getJob, getRecall,
+  getRecallGraph, getRecallTasks, getReconciliation, getRecalls, getTrace,
+  login as unusedLogin, recallDecision, reviewAlert, reviewDocument, startTrace,
+  uploadDocument, runDemoSimulation, type Alert, type Dashboard, type DocumentRecord,
+  type Graph, type Job, type Recall, type Reconciliation, type Resolution, type Role,
+  type Task, type Trace, type UploadedDocument, type User
 } from "@/lib/api";
 
-const navigation = [
-  "Overview",
-  "Recall Management",
-  "Regulatory Intelligence",
-  "Tasks",
-  "AI Document Studio",
-  "Supply Chain Graph",
-  "Inventory",
-  "Notifications",
-  "Audit & Evidence",
-  "Simulation",
-];
-
-type SectionData = {
-  title: string;
-  data: unknown;
-};
+type Tab = "Overview" | "Alerts" | "Recalls" | "Documents" | "Simulation";
+const tabs: Tab[] = ["Overview", "Alerts", "Recalls", "Documents", "Simulation"];
+const terminalDocument = (status: UploadedDocument["status"]) => ["REVIEW_REQUIRED", "COMPLETED", "FAILED"].includes(status);
 
 export default function Home() {
   const router = useRouter();
-
-  const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [dashboard, setDashboard] = useState<Dashboard | null>(null);
+  const [tab, setTab] = useState<Tab>("Overview");
+  const [alerts, setAlerts] = useState<Alert[]>([]);
+  const [recalls, setRecalls] = useState<Recall[]>([]);
+  const [selectedAlert, setSelectedAlert] = useState<Alert | null>(null);
+  const [resolution, setResolution] = useState<Resolution | null>(null);
+  const [selectedRecall, setSelectedRecall] = useState<Recall | null>(null);
+  const [trace, setTrace] = useState<Trace | null>(null);
+  const [graph, setGraph] = useState<Graph | null>(null);
+  const [reconciliation, setReconciliation] = useState<Reconciliation | null>(null);
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [job, setJob] = useState<Job | null>(null);
+  const [document, setDocument] = useState<UploadedDocument | null>(null);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [activeSection, setActiveSection] = useState("Overview");
+  const [notice, setNotice] = useState("");
+  const [reason, setReason] = useState("");
+  const [reference, setReference] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [simulation, setSimulation] = useState<unknown>(null);
+  const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const requestVersion = useRef(0);
 
-  const [sectionData, setSectionData] = useState<SectionData | null>(null);
-  const [sectionLoading, setSectionLoading] = useState(false);
-  const [sectionError, setSectionError] = useState("");
-
-  const [showForm, setShowForm] = useState(false);
-  const [alertId, setAlertId] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [formError, setFormError] = useState("");
-  const [message, setMessage] = useState("");
-
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [uploading, setUploading] = useState(false);
-  const [uploadMessage, setUploadMessage] = useState("");
-
-  const loadDashboard = useCallback(async () => {
-    setLoading(true);
-    setError("");
-
-    try {
-      setDashboard(await getDashboard());
-    } catch (err) {
-      setError(
-        err instanceof ApiError ? err.message : "Unable to load dashboard."
-      );
-    } finally {
-      setLoading(false);
-    }
+  const fail = (e: unknown) => {
+    if (e instanceof ApiError && e.status === 401) { clearAccessToken(); router.replace("/login"); return; }
+    setError(e instanceof Error ? e.message : "Request failed.");
+  };
+  const refreshDashboard = useCallback(async () => {
+    const d = await getDashboard(); setDashboard(d);
   }, []);
 
   useEffect(() => {
-    if (!getAccessToken()) {
-      router.replace("/login");
-      return;
-    }
-
-    getCurrentUser()
-      .then(setUser)
-      .catch(() => {
-        clearAccessToken();
-        router.replace("/login");
-      });
-
-    getDashboard()
-      .then(setDashboard)
-      .catch((err) => {
-        setError(
-          err instanceof ApiError ? err.message : "Unable to load dashboard."
-        );
+    if (!getAccessToken()) { router.replace("/login"); return; }
+    let active = true;
+    Promise.all([getCurrentUser(), getDashboard(), getAlerts(), getRecalls()])
+      .then(([u, d, a, r]) => {
+        if (!active) return;
+        setUser(u); setDashboard(d); setAlerts(a.items); setRecalls(r.items);
       })
-      .finally(() => setLoading(false));
+      .catch((e) => { if (active) fail(e); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
   }, [router]);
 
-  async function openSection(section: string) {
-    setActiveSection(section);
-    setMessage("");
-    setSectionError("");
-    setSectionData(null);
+  useEffect(() => () => { if (pollTimer.current) clearTimeout(pollTimer.current); }, []);
 
-    if (section === "Overview") return;
-
-    if (section === "AI Document Studio") {
-      document.getElementById("document-studio")?.scrollIntoView({
-        behavior: "smooth",
-      });
-      return;
-    }
-
-    if (section === "Supply Chain Graph" || section === "Simulation") {
-      setSectionError(
-        `${section} requires its dedicated backend workflow and a valid recall selection. It is not available in this frontend version.`
-      );
-      return;
-    }
-
-    const loaders: Record<string, () => Promise<unknown>> = {
-      "Recall Management": getRecalls,
-      "Regulatory Intelligence": getAlerts,
-      Tasks: getTasks,
-      Inventory: getInventory,
-      Notifications: getNotifications,
-      "Audit & Evidence": getAuditLogs,
-    };
-
-    const loader = loaders[section];
-
-    if (!loader) {
-      setSectionError("This section is not available.");
-      return;
-    }
-
-    setSectionLoading(true);
-
-    try {
-      const data = await loader();
-      setSectionData({ title: section, data });
-    } catch (err) {
-      setSectionError(
-        err instanceof ApiError ? err.message : "Unable to load this section."
-      );
-    } finally {
-      setSectionLoading(false);
-    }
+  async function loadAlerts() {
+    setLoading(true); setError("");
+    try { const result = await getAlerts(); setAlerts(result.items); }
+    catch (e) { fail(e); } finally { setLoading(false); }
   }
-
-  async function handleCreateRecall(event: FormEvent<HTMLFormElement>) {
+  async function chooseAlert(alert: Alert) {
+    setSelectedAlert(alert); setResolution(null); setError(""); setNotice("");
+    try { setResolution(await getAlertResolution(alert.id)); }
+    catch (e) { fail(e); }
+  }
+  async function handleReviewAlert(event: FormEvent) {
     event.preventDefault();
-    setSubmitting(true);
-    setFormError("");
-    setMessage("");
-
+    if (!selectedAlert || !resolution?.batch_id) { setError("Alert has no resolved batch. Manual resolution is required before review."); return; }
+    setLoading(true); setError("");
     try {
-      await createRecall(alertId.trim());
-      setMessage("Recall request submitted successfully.");
-      setAlertId("");
-      setShowForm(false);
-      await loadDashboard();
-
-      if (activeSection === "Recall Management") {
-        await openSection("Recall Management");
-      }
-    } catch (err) {
-      setFormError(
-        err instanceof ApiError ? err.message : "Unable to submit recall."
-      );
-    } finally {
-      setSubmitting(false);
-    }
+      const reviewed = await reviewAlert(selectedAlert.id, { batch_id: resolution.batch_id, reason, reference });
+      setSelectedAlert(reviewed); setNotice("Alert review submitted. You can now create a recall from this reviewed alert.");
+    } catch (e) { fail(e); } finally { setLoading(false); }
   }
-
-  async function handleUpload(event: FormEvent<HTMLFormElement>) {
+  async function handleCreateRecall() {
+    if (!selectedAlert) return;
+    setLoading(true); setError("");
+    try {
+      const created = await createRecall(selectedAlert.id);
+      setSelectedRecall(created); setRecalls((old) => [created, ...old.filter((r) => r.id !== created.id)]);
+      setTab("Recalls"); setNotice("Recall created from the selected alert.");
+      await loadRecall(created.id);
+    } catch (e) { fail(e); } finally { setLoading(false); }
+  }
+  async function loadRecall(id: string) {
+    const version = ++requestVersion.current;
+    setLoading(true); setError(""); setTrace(null); setGraph(null); setReconciliation(null); setTasks([]);
+    try {
+      const [r, g, rec, t] = await Promise.all([getRecall(id), getRecallGraph(id), getReconciliation(id), getRecallTasks(id)]);
+      if (version !== requestVersion.current) return;
+      setSelectedRecall(r); setGraph(g); setReconciliation(rec); setTasks(t.items);
+      try { setTrace(await getTrace(id)); } catch { /* A trace may not exist before the first job completes. */ }
+    } catch (e) { if (version === requestVersion.current) fail(e); }
+    finally { if (version === requestVersion.current) setLoading(false); }
+  }
+  async function doRecallAction(action: "review" | "activate" | "submit" | "close" | "reopen" | "exception") {
+    if (!selectedRecall) return;
+    setLoading(true); setError("");
+    try {
+      const updated = await recallDecision(selectedRecall.id, action, { reason, reference });
+      setSelectedRecall(updated); setNotice(`Recall ${action} request accepted. Current state: ${updated.state}.`);
+      await loadRecall(updated.id);
+    } catch (e) { fail(e); } finally { setLoading(false); }
+  }
+  async function handleTrace() {
+    if (!selectedRecall) return;
+    setLoading(true); setError(""); setJob(null);
+    try {
+      const started = await startTrace(selectedRecall.id, { reason, reference });
+      setJob(started); setNotice("Trace job started. Waiting for backend worker...");
+      pollTraceJob(started.id, selectedRecall.id);
+    } catch (e) { fail(e); } finally { setLoading(false); }
+  }
+  function pollTraceJob(jobId: string, recallId: string, attempt = 0) {
+    if (pollTimer.current) clearTimeout(pollTimer.current);
+    if (attempt >= 90) { setError("Trace is still processing after the retry window. Refresh the recall to check its status."); return; }
+    pollTimer.current = setTimeout(async () => {
+      if (selectedRecall?.id !== recallId) return;
+      try {
+        const current = await getJob(jobId); setJob(current);
+        if (current.state === "DONE") { await loadRecall(recallId); setNotice("Trace completed. Graph, tasks and reconciliation have been refreshed."); return; }
+        if (current.state === "FAILED") { setError(current.error || "Trace job failed. Use the backend retry workflow if authorized."); return; }
+        pollTraceJob(jobId, recallId, attempt + 1);
+      } catch (e) { fail(e); }
+    }, Math.min(1500 + attempt * 100, 5000));
+  }
+  async function handleUpload(event: FormEvent) {
     event.preventDefault();
-
-    if (!selectedFile) {
-      setUploadMessage("Please select a document first.");
-      return;
-    }
-
-    setUploading(true);
-    setUploadMessage("");
-
+    if (!file) return;
+    setLoading(true); setError(""); setDocument(null);
     try {
-      const result = await uploadDocument(selectedFile);
-      setUploadMessage(
-        `Document uploaded. Backend response: ${JSON.stringify(result)}`
-      );
-      setSelectedFile(null);
-    } catch (err) {
-      setUploadMessage(
-        err instanceof ApiError ? err.message : "Document upload failed."
-      );
-    } finally {
-      setUploading(false);
-    }
+      const uploaded = await uploadDocument(file); setDocument(uploaded);
+      setNotice(`Document uploaded (${uploaded.status}). Processing status will refresh automatically.`);
+      pollDocument(uploaded.id);
+    } catch (e) { fail(e); } finally { setLoading(false); }
   }
-
-  function logout() {
-    clearAccessToken();
-    router.replace("/login");
+  function pollDocument(id: string, attempt = 0) {
+    if (attempt >= 90) { setError("Document processing is taking longer than expected. Refresh the page to check its status."); return; }
+    setTimeout(async () => {
+      try {
+        const current = await getDocument(id); setDocument(current);
+        if (!terminalDocument(current.status)) pollDocument(id, attempt + 1);
+      } catch (e) { fail(e); }
+    }, Math.min(1500 + attempt * 100, 5000));
   }
+  async function handleDocumentReview() {
+    if (!document) return;
+    setLoading(true); setError("");
+    try { setDocument(await reviewDocument(document.id, { reason, reference })); setNotice("Document review decision submitted."); }
+    catch (e) { fail(e); } finally { setLoading(false); }
+  }
+  async function handleSimulation() {
+    setLoading(true); setError("");
+    try { setSimulation(await runDemoSimulation(42)); setNotice("Synthetic simulation preview returned. It has not been imported into operational records."); }
+    catch (e) { fail(e); } finally { setLoading(false); }
+  }
+  function logout() { clearAccessToken(); router.replace("/login"); }
 
-  const stats = [
-    ["Regulatory Alerts", dashboard?.alerts],
-    ["Recall Cases", dashboard?.recalls],
-    ["Pending Tasks", dashboard?.pending_tasks],
-  ] as const;
+  const canStaffReview = user?.role === "ADMIN" || user?.role === "REGULATORY_OFFICER";
+  const decisionFields = (
+    <div className="grid gap-3 sm:grid-cols-2">
+      <label className="text-sm font-medium">Decision reason<input value={reason} onChange={(e) => setReason(e.target.value)} required maxLength={1024} className="mt-1 w-full rounded-lg border p-2" placeholder="Why is this decision being made?" /></label>
+      <label className="text-sm font-medium">Evidence reference<input value={reference} onChange={(e) => setReference(e.target.value)} required maxLength={1024} className="mt-1 w-full rounded-lg border p-2" placeholder="Document / evidence reference" /></label>
+    </div>
+  );
 
   return (
     <main className="min-h-screen bg-slate-100 text-slate-900 md:flex">
-      <aside className="bg-[#101b33] p-6 text-white md:min-h-screen md:w-64">
-        <h1 className="text-2xl font-bold">RecallShield</h1>
-        <p className="mt-1 text-xs text-slate-400">AI Recall Network</p>
-
-        <nav className="mt-8 space-y-2">
-          {navigation.map((item) => (
-            <button
-              key={item}
-              onClick={() => void openSection(item)}
-              className={`block w-full rounded-lg px-3 py-3 text-left text-sm ${
-                activeSection === item
-                  ? "bg-blue-600 text-white"
-                  : "text-slate-300 hover:bg-white/10"
-              }`}
-            >
-              {item}
-            </button>
-          ))}
-        </nav>
-
-        <button
-          onClick={logout}
-          className="mt-8 rounded-lg bg-white/10 px-4 py-2 text-sm"
-        >
-          Sign out
-        </button>
+      <aside className="bg-[#101b33] p-5 text-white md:min-h-screen md:w-64">
+        <h1 className="text-2xl font-bold">RecallShield</h1><p className="mt-1 text-xs text-slate-400">AI Recall Network</p>
+        <nav className="mt-7 space-y-2">{tabs.map((item) => <button key={item} onClick={() => { setTab(item); setError(""); }} className={`block w-full rounded-lg px-3 py-3 text-left text-sm ${tab === item ? "bg-blue-600" : "text-slate-300 hover:bg-white/10"}`}>{item}</button>)}</nav>
+        <button onClick={logout} className="mt-8 rounded-lg bg-white/10 px-4 py-2 text-sm">Sign out</button>
       </aside>
+      <section className="min-w-0 flex-1 p-5 md:p-9">
+        <header className="mb-7 flex flex-wrap items-center justify-between gap-4"><div><p className="text-sm text-slate-500">RecallShield Workspace</p><h2 className="text-2xl font-bold">Recall Command Center</h2><p className="text-sm text-slate-500">Track reviewed alerts, recall actions, evidence and trace progress.</p></div><div className="text-sm"><p className="font-semibold">{user?.username || "Loading..."}</p><p className="text-slate-500">{user?.role || ""}</p></div></header>
+        {dashboard?.demo && <p className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">Demo environment: use synthetic, non-confidential evidence only.</p>}
+        {dashboard?.mock && <p className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">Backend mock services are enabled. Verify outputs before operational use.</p>}
+        {error && <div role="alert" className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{error}</div>}
+        {notice && <p role="status" className="mb-4 rounded-lg bg-blue-50 p-3 text-sm text-blue-800">{notice}</p>}
+        {tab === "Overview" && <div className="grid gap-4 sm:grid-cols-3">{[["Regulatory alerts", dashboard?.alerts], ["Recall cases", dashboard?.recalls], ["Pending tasks", dashboard?.pending_tasks]].map(([label, value]) => <article key={String(label)} className="rounded-xl border bg-white p-5"><p className="text-sm text-slate-500">{label}</p><p className="mt-3 text-3xl font-bold">{loading ? "…" : value ?? "—"}</p></article>)}</div>}
 
-      <section className="min-w-0 flex-1 p-5 md:p-10">
-        <header className="mb-8 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <p className="text-sm text-slate-500">RecallShield Workspace</p>
-            <h2 className="mt-1 text-2xl font-bold">Recall Command Center</h2>
-            <p className="mt-1 text-sm text-slate-500">
-              Monitor pharmaceutical recall operations.
-            </p>
-          </div>
+        {tab === "Alerts" && <section className="space-y-4 rounded-xl border bg-white p-5">
+          <div className="flex justify-between"><h3 className="font-bold">Regulatory alerts</h3><button onClick={() => void loadAlerts()} className="rounded border px-3 py-1 text-sm">Refresh</button></div>
+          <div className="grid gap-4 lg:grid-cols-2"><div className="space-y-2">{alerts.map((a) => <button key={a.id} onClick={() => void chooseAlert(a)} className={`w-full rounded-lg border p-3 text-left ${selectedAlert?.id === a.id ? "border-blue-500 bg-blue-50" : ""}`}><span className="font-semibold">{a.product_name}</span><span className="block text-xs text-slate-500">{a.batch_number} · {a.classification} · {a.verified ? "Verified" : "Not verified"}</span></button>)}{alerts.length === 0 && <p className="text-sm text-slate-500">No alerts returned by the backend.</p>}</div>
+          {selectedAlert && <div className="rounded-lg border p-4"><h4 className="font-semibold">{selectedAlert.product_name} · {selectedAlert.batch_number}</h4><p className="mt-2 text-sm">Classification: {selectedAlert.classification}</p><p className="text-sm">Source: <a className="text-blue-700 underline" href={selectedAlert.evidence.source_url} target="_blank" rel="noreferrer">Open evidence source</a></p><p className="mt-2 text-xs text-slate-500 break-all">Evidence ref: {selectedAlert.evidence.reference}</p>{resolution && <p className="mt-2 text-sm">Batch resolution: {resolution.batch_id || "Unresolved"} · Confidence {Math.round(resolution.confidence * 100)}% · {resolution.ambiguous ? "Ambiguous" : "Not ambiguous"}</p>}
+            {canStaffReview && resolution?.batch_id && <form onSubmit={handleReviewAlert} className="mt-4 space-y-3">{decisionFields}<button disabled={loading || !reason.trim() || !reference.trim()} className="rounded-lg bg-blue-700 px-4 py-2 text-sm text-white">Review alert with resolved batch</button></form>}
+            {selectedAlert.verified && <button onClick={() => void handleCreateRecall()} disabled={loading} className="mt-4 rounded-lg bg-emerald-700 px-4 py-2 text-sm text-white">Create recall from verified alert</button>}
+            {!resolution?.batch_id && <p className="mt-3 text-sm text-amber-700">A recall cannot be created until the batch match is resolved and reviewed.</p>}
+          </div>}</div>
+        </section>}
 
-          <div className="text-sm">
-            <p className="font-semibold">{user?.username || "Loading..."}</p>
-            <p className="text-slate-500">{user?.role || ""}</p>
-          </div>
-        </header>
-
-        {dashboard?.demo && (
-          <p className="mb-5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-            Demo mode is enabled. Verify records before operational decisions.
-          </p>
-        )}
-
-        {dashboard?.mock && (
-          <p className="mb-5 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
-            Backend reports mock mode. Verify all records before operational use.
-          </p>
-        )}
-
-        {error && (
-          <div role="alert" className="mb-5 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-            <strong>Backend connection error:</strong> {error}
-          </div>
-        )}
-
-        {message && (
-          <p role="status" className="mb-5 rounded-lg bg-blue-50 p-3 text-sm text-blue-800">
-            {message}
-          </p>
-        )}
-
-        {activeSection === "Overview" && (
-          <>
-            <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-              <h3 className="font-bold">Live Dashboard Summary</h3>
-
-              <div className="flex gap-2">
-                <button
-                  onClick={() => void loadDashboard()}
-                  disabled={loading}
-                  className="rounded-lg border bg-white px-4 py-2 text-sm disabled:opacity-50"
-                >
-                  {loading ? "Refreshing..." : "Refresh"}
-                </button>
-
-                <button
-                  onClick={() => {
-                    setShowForm(!showForm);
-                    setFormError("");
-                  }}
-                  className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white"
-                >
-                  + New Recall
-                </button>
-              </div>
+        {tab === "Recalls" && <section className="space-y-4 rounded-xl border bg-white p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold">Recall workflow</h3><button onClick={async () => { try { const r = await getRecalls(); setRecalls(r.items); } catch(e) { fail(e); } }} className="rounded border px-3 py-1 text-sm">Refresh recalls</button></div>
+          <div className="grid gap-4 lg:grid-cols-[260px_1fr]"><div className="space-y-2">{recalls.map((r) => <button key={r.id} onClick={() => void loadRecall(r.id)} className={`w-full rounded-lg border p-3 text-left ${selectedRecall?.id === r.id ? "border-blue-500 bg-blue-50" : ""}`}><span className="block font-semibold">{r.id.slice(0, 8)}…</span><span className="text-xs text-slate-500">{r.state}</span></button>)}{recalls.length === 0 && <p className="text-sm text-slate-500">No recall cases yet.</p>}</div>
+          {selectedRecall && <div className="space-y-4"><div className="rounded-lg border p-4"><p className="text-xs text-slate-500">Selected recall</p><h4 className="font-bold">{selectedRecall.id}</h4><p className="text-sm">State: {selectedRecall.state}</p><p className="text-xs text-slate-500">Alert: {selectedRecall.alert_id} · Batch: {selectedRecall.batch_id}</p>{decisionFields}
+              <div className="mt-3 flex flex-wrap gap-2">{(["review","activate","submit","close","reopen","exception"] as const).map((action) => <button key={action} onClick={() => void doRecallAction(action)} disabled={loading || !reason.trim() || !reference.trim() || (action === "close" && (reconciliation?.unaccounted === null || (reconciliation?.unaccounted ?? 0) > 0 || (reconciliation?.potential ?? 0) > 0))} className="rounded bg-slate-800 px-3 py-2 text-xs text-white disabled:opacity-40">{action}</button>)}<button onClick={() => void handleTrace()} disabled={loading || !reason.trim() || !reference.trim()} className="rounded bg-blue-700 px-3 py-2 text-xs text-white">Start trace</button></div>
+              {reconciliation && <p className="mt-3 text-xs text-slate-600">Close is disabled when total is uncertain or potential/unaccounted quantities remain. Backend authorization and evidence checks remain authoritative.</p>}
             </div>
+            {job && <div className="rounded-lg border p-3 text-sm">Trace job: <strong>{job.state}</strong> · attempts {job.attempts}{job.error && <p className="text-red-700">{job.error}</p>}</div>}
+            {reconciliation && <div className="grid gap-3 sm:grid-cols-3"><Metric label="Confirmed" value={reconciliation.confirmed} unit={reconciliation.unit}/><Metric label="Potential" value={reconciliation.potential} unit={reconciliation.unit}/><Metric label="Unaccounted" value={reconciliation.unaccounted ?? "Unknown"} unit={reconciliation.unit}/><Metric label="Total" value={reconciliation.total ?? "Unknown"} unit={reconciliation.unit}/><Metric label="Verified withdrawal" value={reconciliation.verified_withdrawal} unit={reconciliation.unit}/><Metric label="Pending / overdue" value={`${reconciliation.pending} / ${reconciliation.overdue}`} unit="tasks"/></div>}
+            {trace && <div className="rounded-lg border p-4"><h4 className="font-semibold">Trace locations</h4><p className="text-sm">Unknown quantity: {trace.unknown ?? "Unknown"} {trace.unit}</p><ul className="mt-2 space-y-1 text-sm">{trace.locations.map((l) => <li key={l.organization_id}>{l.organization_id}: {l.quantity} {trace.unit} · {l.potential ? "Potential" : "Confirmed"} · {l.reference}</li>)}</ul></div>}
+            {graph && <div className="rounded-lg border p-4"><h4 className="font-semibold">Supply-chain graph</h4><p className="text-sm">{graph.nodes.length} organizations · {graph.edges.length} transfers</p><ul className="mt-2 space-y-1 text-xs">{graph.edges.map((e) => <li key={e.id}>{e.sender_id} → {e.recipient_id || "Unknown recipient"} · {e.quantity} {e.unit} · {e.reference}</li>)}</ul></div>}
+            <div className="rounded-lg border p-4"><h4 className="font-semibold">Recall tasks</h4>{tasks.length ? <ul className="mt-2 space-y-2 text-sm">{tasks.map((t) => <li key={t.id} className="rounded bg-slate-50 p-2">{t.kind} · {t.quantity} · {t.potential ? "Potential match" : "Confirmed"} · {t.state} · due {new Date(t.due_at).toLocaleString()}</li>)}</ul> : <p className="mt-2 text-sm text-slate-500">No tasks returned for this recall.</p>}</div>
+          </div>}</div>
+        </section>}
 
-            {showForm && (
-              <form
-                onSubmit={handleCreateRecall}
-                className="mb-8 max-w-xl space-y-4 rounded-2xl border bg-white p-6 shadow-sm"
-              >
-                <h3 className="text-lg font-bold">Create Recall Request</h3>
-                <p className="text-sm text-slate-500">
-                  Enter an existing regulatory Alert ID.
-                </p>
+        {tab === "Documents" && <section className="space-y-4 rounded-xl border bg-white p-5"><h3 className="font-bold">Document handling</h3><p className="text-sm text-slate-500">Upload only synthetic, non-confidential demo evidence. Files are sent as multipart field <code>file</code>.</p><form onSubmit={handleUpload} className="flex flex-wrap items-end gap-3"><label className="text-sm">Evidence file<input type="file" accept=".pdf,.png,.jpg,.jpeg,.csv" onChange={(e) => setFile(e.target.files?.[0] || null)} className="mt-1 block rounded border p-2"/></label><button disabled={!file || loading} className="rounded bg-blue-700 px-4 py-2 text-sm text-white disabled:opacity-40">Upload & process</button></form>
+          {document && <div className="rounded-lg border p-4"><p className="font-semibold">Document {document.id}</p><p className="text-sm">Status: <strong>{document.status}</strong> · {document.media_type}</p><p className="break-all text-xs text-slate-500">SHA-256: {document.sha256}</p>{document.records.map((record: DocumentRecord) => <div key={record.document_id} className="mt-3 border-t pt-3"><p className="text-sm font-semibold">Extracted fields</p>{record.fields.map((f, i) => <p key={i} className="text-sm">{f.name}: {f.original} → {f.normalized || "Not normalized"} · {Math.round(f.confidence * 100)}% · {f.reference}</p>)}</div>)}
+            {document.status === "REVIEW_REQUIRED" && canStaffReview && <div className="mt-4 space-y-3">{decisionFields}<button onClick={() => void handleDocumentReview()} disabled={loading || !reason.trim() || !reference.trim()} className="rounded bg-emerald-700 px-4 py-2 text-sm text-white">Complete document review</button></div>}
+            {document.status === "FAILED" && <p className="mt-2 text-sm text-red-700">Processing failed. Ask an authorized operator to inspect the backend job.</p>}
+          </div>}</section>}
 
-                <label htmlFor="alertId" className="block text-sm font-semibold">
-                  Alert ID
-                </label>
-
-                <input
-                  id="alertId"
-                  required
-                  value={alertId}
-                  onChange={(e) => setAlertId(e.target.value)}
-                  placeholder="Enter Alert ID"
-                  className="w-full rounded-lg border px-4 py-3 text-sm"
-                />
-
-                {formError && (
-                  <p role="alert" className="text-sm text-red-600">
-                    {formError}
-                  </p>
-                )}
-
-                <div className="flex gap-3">
-                  <button
-                    disabled={submitting}
-                    className="rounded-lg bg-blue-600 px-5 py-3 text-sm font-semibold text-white disabled:opacity-50"
-                  >
-                    {submitting ? "Submitting..." : "Submit Recall"}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setShowForm(false)}
-                    className="rounded-lg border px-5 py-3 text-sm"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </form>
-            )}
-
-            <div className="grid gap-5 sm:grid-cols-3">
-              {stats.map(([label, value]) => (
-                <article
-                  key={label}
-                  className="rounded-2xl border bg-white p-6 shadow-sm"
-                >
-                  <p className="text-sm text-slate-500">{label}</p>
-                  <p className="mt-4 text-3xl font-bold">
-                    {loading ? "..." : value ?? "—"}
-                  </p>
-                  <p className="mt-2 text-xs text-slate-400">
-                    Backend API response
-                  </p>
-                </article>
-              ))}
-            </div>
-          </>
-        )}
-
-        {activeSection !== "Overview" && (
-          <section className="rounded-2xl border bg-white p-6 shadow-sm">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h3 className="text-lg font-bold">{activeSection}</h3>
-
-              {activeSection === "Recall Management" && (
-                <button
-                  onClick={() => setShowForm(!showForm)}
-                  className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white"
-                >
-                  + New Recall
-                </button>
-              )}
-
-              {sectionData && (
-                <button
-                  onClick={() => void openSection(activeSection)}
-                  className="rounded-lg border px-4 py-2 text-sm"
-                >
-                  Refresh data
-                </button>
-              )}
-            </div>
-
-            {activeSection === "Recall Management" && showForm && (
-              <form
-                onSubmit={handleCreateRecall}
-                className="mt-5 max-w-xl space-y-4 rounded-xl border p-5"
-              >
-                <h4 className="font-bold">Create Recall Request</h4>
-                <p className="text-sm text-slate-500">
-                  Enter an existing regulatory Alert ID.
-                </p>
-                <input
-                  required
-                  value={alertId}
-                  onChange={(e) => setAlertId(e.target.value)}
-                  placeholder="Enter Alert ID"
-                  className="w-full rounded-lg border px-4 py-3 text-sm"
-                />
-                {formError && (
-                  <p role="alert" className="text-sm text-red-600">{formError}</p>
-                )}
-                <button
-                  disabled={submitting}
-                  className="rounded-lg bg-blue-600 px-5 py-3 text-sm text-white disabled:opacity-50"
-                >
-                  {submitting ? "Submitting..." : "Submit Recall"}
-                </button>
-              </form>
-            )}
-
-            {sectionLoading && (
-              <p className="mt-5 text-sm text-slate-500">Loading backend data...</p>
-            )}
-
-            {sectionError && (
-              <p role="alert" className="mt-5 rounded-lg bg-red-50 p-4 text-sm text-red-700">
-                {sectionError}
-              </p>
-            )}
-
-            {sectionData && (
-              <div className="mt-5">
-                <p className="mb-3 text-xs text-slate-500">
-                  Live response from the public backend API. No sample records are added.
-                </p>
-                <pre className="max-h-[600px] overflow-auto rounded-xl bg-slate-950 p-5 text-xs text-green-300">
-                  {JSON.stringify(sectionData.data, null, 2)}
-                </pre>
-              </div>
-            )}
-
-            {!sectionLoading && !sectionError && !sectionData && (
-              <p className="mt-5 text-sm text-slate-500">
-                Select a supported module to load its backend data.
-              </p>
-            )}
-          </section>
-        )}
-
-        <section
-          id="document-studio"
-          className="mt-8 rounded-2xl border bg-white p-6 shadow-sm"
-        >
-          <h3 className="font-bold">AI Document Studio</h3>
-          <p className="mt-2 text-sm text-slate-500">
-            Upload a supporting document for backend processing and review.
-          </p>
-
-          <form onSubmit={handleUpload} className="mt-4 space-y-4">
-            <input
-              type="file"
-              accept=".pdf,.png,.jpg,.jpeg,.doc,.docx"
-              onChange={(event) =>
-                setSelectedFile(event.target.files?.[0] || null)
-              }
-              className="block w-full rounded-lg border p-3 text-sm"
-            />
-
-            {selectedFile && (
-              <p className="text-xs text-slate-500">
-                Selected: {selectedFile.name}
-              </p>
-            )}
-
-            <button
-              type="submit"
-              disabled={!selectedFile || uploading}
-              className="rounded-lg bg-blue-600 px-5 py-3 text-sm font-semibold text-white disabled:opacity-50"
-            >
-              {uploading ? "Uploading..." : "Upload Document"}
-            </button>
-
-            {uploadMessage && (
-              <p role="status" className="break-words text-sm text-slate-600">
-                {uploadMessage}
-              </p>
-            )}
-          </form>
-        </section>
-
-        <div className="mt-8 rounded-2xl border bg-white p-6">
-          <h3 className="font-bold">Account Information</h3>
-          <p className="mt-2 text-sm text-slate-500">
-            Signed-in user: {user?.username || "Not loaded"}
-          </p>
-          <p className="mt-1 text-sm text-slate-500">
-            Organization: {user?.organization_id || "Not available"}
-          </p>
-          <p className="mt-4 text-xs text-slate-400">
-            No fabricated recall records are displayed here.
-          </p>
-        </div>
+        {tab === "Simulation" && <section className="rounded-xl border bg-white p-5"><h3 className="font-bold">Synthetic simulation preview</h3><p className="mt-2 text-sm text-slate-500">This calls the public demo endpoint only. Results are synthetic and are not imported into recall records.</p><button onClick={() => void handleSimulation()} disabled={!dashboard?.demo || loading} className="mt-4 rounded bg-amber-700 px-4 py-2 text-sm text-white disabled:opacity-40">Run seed 42 preview</button>{!dashboard?.demo && <p className="mt-2 text-sm text-amber-700">Simulation is disabled because backend demo mode is not enabled.</p>}{simulation && <pre className="mt-4 max-h-96 overflow-auto rounded bg-slate-950 p-4 text-xs text-green-200">{JSON.stringify(simulation, null, 2)}</pre>}</section>}
       </section>
     </main>
   );
+}
+function Metric({ label, value, unit }: { label: string; value: string | number; unit: string }) {
+  return <article className="rounded-lg border bg-white p-3"><p className="text-xs text-slate-500">{label}</p><p className="mt-1 text-xl font-bold">{value}</p><p className="text-xs text-slate-400">{unit}</p></article>;
 }
