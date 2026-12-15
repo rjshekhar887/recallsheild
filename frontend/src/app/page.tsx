@@ -254,7 +254,7 @@ export default function Home() {
             {job && <div className="rounded-lg border p-3 text-sm">Trace job: <strong>{job.state}</strong> · attempts {job.attempts}{job.error && <p className="text-red-700">{job.error}</p>}{job.state === "FAILED" && canStaffReview && <button onClick={() => void handleRetryTrace()} disabled={loading || retryCount >= 2 || !reason.trim() || !reference.trim()} className="mt-2 rounded bg-amber-700 px-3 py-2 text-xs text-white disabled:opacity-40">Retry trace ({retryCount}/2)</button>}</div>}
             {canStaffReview && reconciliation && <div className="grid gap-3 sm:grid-cols-3"><Metric label="Confirmed" value={reconciliation.confirmed} unit={reconciliation.unit}/><Metric label="Potential" value={reconciliation.potential} unit={reconciliation.unit}/><Metric label="Unaccounted" value={reconciliation.unaccounted ?? "Unknown"} unit={reconciliation.unit}/><Metric label="Total" value={reconciliation.total ?? "Unknown"} unit={reconciliation.unit}/><Metric label="Verified withdrawal" value={reconciliation.verified_withdrawal} unit={reconciliation.unit}/><Metric label="Pending / overdue" value={`${reconciliation.pending} / ${reconciliation.overdue}`} unit="tasks"/></div>}
             {canStaffReview && trace && <div className="rounded-lg border p-4"><h4 className="font-semibold">Trace locations</h4><p className="text-sm">Unknown quantity: {trace.unknown ?? "Unknown"} {trace.unit}</p><ul className="mt-2 space-y-1 text-sm">{trace.locations.map((l) => <li key={l.organization_id}>{l.organization_id}: {l.quantity} {trace.unit} · {l.potential ? "Potential" : "Confirmed"} · {l.reference}</li>)}</ul></div>}
-            {canStaffReview && graph && <div className="rounded-lg border p-4"><h4 className="font-semibold">Supply-chain graph</h4><p className="text-sm">{graph.nodes.length} organizations · {graph.edges.length} transfers</p><ul className="mt-2 space-y-1 text-xs">{graph.edges.map((e) => <li key={e.id}>{e.sender_id} → {e.recipient_id || "Unknown recipient"} · {e.quantity} {e.unit} · {e.reference}</li>)}</ul></div>}
+            {canStaffReview && graph && <SupplyChainGraph graph={graph} />}
             <div className="rounded-lg border p-4"><h4 className="font-semibold">Recall tasks</h4>{tasks.length ? <ul className="mt-2 space-y-2 text-sm">{tasks.map((t) => <li key={t.id} className="rounded bg-slate-50 p-2">{t.kind} · {t.quantity} · {t.potential ? "Potential match" : "Confirmed"} · {t.state} · due {new Date(t.due_at).toLocaleString()}</li>)}</ul> : <p className="mt-2 text-sm text-slate-500">No tasks returned for this recall.</p>}</div>
           </div>}</div>
         </section>}
@@ -272,4 +272,52 @@ export default function Home() {
 }
 function Metric({ label, value, unit }: { label: string; value: string | number; unit: string }) {
   return <article className="rounded-lg border bg-white p-3"><p className="text-xs text-slate-500">{label}</p><p className="mt-1 text-xl font-bold">{value}</p><p className="text-xs text-slate-400">{unit}</p></article>;
+}
+
+function SupplyChainGraph({ graph }: { graph: Graph }) {
+  const [selectedNode, setSelectedNode] = useState<string | null>(null);
+  const [selectedEdge, setSelectedEdge] = useState<string | null>(null);
+  const width = 760, height = 420, centerX = width / 2, centerY = height / 2;
+  const radius = Math.min(width, height) * 0.34;
+  const positions = graph.nodes.map((node, index) => {
+    const angle = (Math.PI * 2 * index) / Math.max(graph.nodes.length, 1) - Math.PI / 2;
+    return { ...node, x: centerX + Math.cos(angle) * radius, y: centerY + Math.sin(angle) * radius };
+  });
+  const byId = new Map(positions.map((node) => [node.id, node]));
+  const focused = positions.find((node) => node.id === selectedNode);
+  const focusedEdge = graph.edges.find((edge) => edge.id === selectedEdge);
+  return (
+    <section className="rounded-lg border bg-white p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div><h4 className="font-semibold">Interactive supply-chain graph</h4><p className="text-xs text-slate-500">{graph.nodes.length} organizations · {graph.edges.length} transfers. Select a node or connection for details.</p></div>
+        <button type="button" onClick={() => { setSelectedNode(null); setSelectedEdge(null); }} className="rounded border px-3 py-1 text-xs">Clear selection</button>
+      </div>
+      {graph.nodes.length === 0 ? <p className="mt-4 text-sm text-slate-500">No supply-chain organizations are available for this trace.</p> : (
+        <div className="mt-3 overflow-x-auto">
+          <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Interactive supply-chain network showing organizations and transfers" className="min-w-[560px] w-full rounded-lg bg-slate-50">
+            {graph.edges.map((edge) => {
+              const from = byId.get(edge.sender_id), to = edge.recipient_id ? byId.get(edge.recipient_id) : undefined;
+              if (!from || !to) return null;
+              const active = selectedEdge === edge.id || selectedNode === from.id || selectedNode === to.id;
+              return <g key={edge.id} onClick={() => { setSelectedEdge(edge.id); setSelectedNode(null); }} className="cursor-pointer" role="button" tabIndex={0} aria-label={`Transfer ${edge.quantity} ${edge.unit} from ${from.name} to ${to.name}`} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelectedEdge(edge.id); setSelectedNode(null); } }}>
+                <line x1={from.x} y1={from.y} x2={to.x} y2={to.y} stroke={active ? "#2563eb" : "#94a3b8"} strokeWidth={active ? 4 : 2} strokeOpacity={active || (!selectedNode && !selectedEdge) ? 1 : 0.3} />
+                <circle cx={(from.x + to.x) / 2} cy={(from.y + to.y) / 2} r="5" fill={active ? "#2563eb" : "#64748b"} />
+              </g>;
+            })}
+            {positions.map((node) => {
+              const active = selectedNode === node.id;
+              return <g key={node.id} onClick={() => { setSelectedNode(node.id); setSelectedEdge(null); }} className="cursor-pointer" role="button" tabIndex={0} aria-label={`Select organization ${node.name}`} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelectedNode(node.id); setSelectedEdge(null); } }}>
+                <circle cx={node.x} cy={node.y} r={active ? 25 : 21} fill={active ? "#1d4ed8" : "#0f766e"} stroke="white" strokeWidth="3" />
+                <text x={node.x} y={node.y + 4} fill="white" fontSize="11" fontWeight="700" textAnchor="middle">{node.name.slice(0, 3).toUpperCase()}</text>
+                <text x={node.x} y={node.y + 39} fill="#0f172a" fontSize="11" textAnchor="middle">{node.name.length > 19 ? node.name.slice(0, 17) + "…" : node.name}</text>
+              </g>;
+            })}
+          </svg>
+        </div>
+      )}
+      {focused && <div className="mt-3 rounded-lg bg-blue-50 p-3 text-sm"><p className="font-semibold">{focused.name}</p><p className="break-all text-xs text-slate-600">Organization ID: {focused.id}</p><p className="mt-1 text-xs">{graph.edges.filter((edge) => edge.sender_id === focused.id || edge.recipient_id === focused.id).length} connected transfers</p></div>}
+      {focusedEdge && <div className="mt-3 rounded-lg bg-slate-100 p-3 text-sm"><p className="font-semibold">Transfer details</p><p>{byId.get(focusedEdge.sender_id)?.name || focusedEdge.sender_id} → {focusedEdge.recipient_id ? byId.get(focusedEdge.recipient_id)?.name || focusedEdge.recipient_id : "Unknown recipient"}</p><p>{focusedEdge.quantity} {focusedEdge.unit}</p><p className="break-all text-xs text-slate-500">Evidence: {focusedEdge.reference}</p></div>}
+      {graph.edges.some((edge) => !edge.recipient_id || !byId.has(edge.sender_id) || Boolean(edge.recipient_id && !byId.has(edge.recipient_id))) && <p className="mt-2 text-xs text-amber-700">Some transfers have unknown or unmatched endpoints and are omitted from the network view. Their records remain available in the trace data.</p>}
+    </section>
+  );
 }
