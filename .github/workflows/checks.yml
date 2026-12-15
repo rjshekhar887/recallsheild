@@ -1,5 +1,9 @@
 name: RecallShield checks
-on: [pull_request, workflow_dispatch]
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    branches: [develop, main]
 permissions:
   contents: read
 jobs:
@@ -64,10 +68,38 @@ jobs:
           if test -f frontend/package.json; then
             (cd frontend; npm ci; npx --no-install tsc --noEmit; npm run build)
           fi
-          if test -f frontend/Dockerfile && test -f ai_engine/Dockerfile && test -f supply_chain/Dockerfile; then
-            export DEMO_MODE=true MOCK_SERVICES=false
-            for key in JWT_SECRET POSTGRES_PASSWORD DEMO_PASSWORD INTERNAL_TOKEN; do export "$key=$(openssl rand -hex 32)"; done
-            docker compose --profile full up --build -d --wait --wait-timeout 300
-            curl -fsS http://localhost:8000/ready
-            curl -fsS http://localhost:3000/ > /dev/null
+  full-stack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Detect assembled application
+        id: assembly
+        shell: bash
+        env:
+          TARGET_BRANCH: ${{ github.base_ref }}
+        run: |
+          # The supply service was originally submitted at the repository root.
+          has_module_files() {
+            test -n "$(git ls-files -- "$1/" ":(exclude)$1/.gitkeep")"
+          }
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$TARGET_BRANCH" == main || "$GITHUB_REF" == refs/heads/main ]] ||
+             { has_module_files ai_engine && has_module_files frontend && { has_module_files supply_chain || test -d app/tracing; }; }; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Assembly pending peer implementations" >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Run recall using both internal services
+        if: steps.assembly.outputs.required == 'true'
+        env:
+          DEMO_MODE: "true"
+          MOCK_SERVICES: "false"
+        run: |
+          for dir in backend frontend ai_engine supply_chain; do
+            test -s "$dir/Dockerfile" || { echo "::error::Missing $dir/Dockerfile"; exit 1; }
+          done
+          for key in JWT_SECRET POSTGRES_PASSWORD DEMO_PASSWORD INTERNAL_TOKEN; do export "$key=$(openssl rand -hex 32)"; done
+          docker compose --profile full config -q
+          docker compose --profile full up --build -d --wait --wait-timeout 300
+          curl -fsS http://localhost:8000/ready
+          curl -fsS http://localhost:3000/ > /dev/null
+          docker compose exec -T backend python scripts/demo.py --real-services
