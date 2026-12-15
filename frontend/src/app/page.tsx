@@ -42,13 +42,10 @@ export default function Home() {
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const requestVersion = useRef(0);
 
-  const fail = (e: unknown) => {
+  const fail = useCallback((e: unknown) => {
     if (e instanceof ApiError && e.status === 401) { clearAccessToken(); router.replace("/login"); return; }
     setError(e instanceof Error ? e.message : "Request failed.");
-  };
-  const refreshDashboard = useCallback(async () => {
-    const d = await getDashboard(); setDashboard(d);
-  }, []);
+  }, [router]);
 
   useEffect(() => {
     if (!getAccessToken()) { router.replace("/login"); return; }
@@ -61,7 +58,7 @@ export default function Home() {
       .catch((e) => { if (active) fail(e); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [router]);
+  }, [fail, router]);
 
   useEffect(() => () => { if (pollTimer.current) clearTimeout(pollTimer.current); }, []);
 
@@ -222,7 +219,7 @@ export default function Home() {
             {document.status === "FAILED" && <p className="mt-2 text-sm text-red-700">Processing failed. Ask an authorized operator to inspect the backend job.</p>}
           </div>}</section>}
 
-        {tab === "Simulation" && <section className="rounded-xl border bg-white p-5"><h3 className="font-bold">Synthetic simulation preview</h3><p className="mt-2 text-sm text-slate-500">This calls the public demo endpoint only. Results are synthetic and are not imported into recall records.</p><button onClick={() => void handleSimulation()} disabled={!dashboard?.demo || loading} className="mt-4 rounded bg-amber-700 px-4 py-2 text-sm text-white disabled:opacity-40">Run seed 42 preview</button>{!dashboard?.demo && <p className="mt-2 text-sm text-amber-700">Simulation is disabled because backend demo mode is not enabled.</p>}{simulation && <pre className="mt-4 max-h-96 overflow-auto rounded bg-slate-950 p-4 text-xs text-green-200">{JSON.stringify(simulation, null, 2)}</pre>}</section>}
+        {tab === "Simulation" && <section className="rounded-xl border bg-white p-5"><h3 className="font-bold">Synthetic simulation preview</h3><p className="mt-2 text-sm text-slate-500">This calls the public demo endpoint only. Results are synthetic and are not imported into recall records.</p><button onClick={() => void handleSimulation()} disabled={!dashboard?.demo || loading} className="mt-4 rounded bg-amber-700 px-4 py-2 text-sm text-white disabled:opacity-40">Run seed 42 preview</button>{!dashboard?.demo && <p className="mt-2 text-sm text-amber-700">Simulation is disabled because backend demo mode is not enabled.</p>}{simulation !== null && simulation !== undefined && <pre className="mt-4 max-h-96 overflow-auto rounded bg-slate-950 p-4 text-xs text-green-200">{JSON.stringify(simulation, null, 2)}</pre>}</section>}
       </section>
     </main>
   );
