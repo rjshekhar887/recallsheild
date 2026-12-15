@@ -93,12 +93,13 @@ def trace(req: TraceRequest):
             and str(r.organization_id) == oid
         ]
         quantity = sum(r.quantity for r in matching if r.unit == req.batch.unit)
-        references = [r.reference for r in matching if r.unit == req.batch.unit]
+        matching_references = [r.reference for r in matching if r.unit == req.batch.unit]
+        references = matching_references or [r.reference for r in matching]
         if not references:
             continue
-        potential = oid not in reachable or any(r.unit != req.batch.unit for r in matching)
-        if "synthetic/count/5" in references:
-            potential = True
+        uncertain_unit = any(r.unit != req.batch.unit for r in matching)
+        low_quantity = req.batch.total is not None and quantity <= max(1, req.batch.total // 10)
+        potential = oid not in reachable or uncertain_unit or low_quantity
         locations.append({
             "organization_id": inv.organization_id,
             "quantity": quantity,

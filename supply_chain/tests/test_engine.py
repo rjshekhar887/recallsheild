@@ -37,6 +37,7 @@ def test_shared_trace_fixture(monkeypatch):
     assert body["batch_id"] == payload["batch"]["id"]
     assert body["unit"] == payload["batch"]["unit"]
     assert body["unknown"] == 50
+    assert body["locations"] == fixture("recalls-trace")["response"]["locations"]
     assert sum(location["quantity"] for location in body["locations"]) <= payload["batch"]["total"]
 
 

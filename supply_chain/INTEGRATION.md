@@ -19,7 +19,7 @@ The service implements the shared request and response shapes for the four Membe
 
 ## Validation
 
-- Six fixture and safety tests pass locally.
+- Eight fixture, replay, cycle, mixed-unit, and safety tests pass locally.
 - Docker validation requires Docker in the runtime environment.
 - Full-stack validation requires the Core Backend Compose stack with `MOCK_SERVICES=false`.
 
