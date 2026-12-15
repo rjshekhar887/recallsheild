@@ -39,7 +39,10 @@ login. Backend error messages, error codes and correlation IDs are retained.
 - Recalls: create from a reviewed alert; detail, review, activation, trace,
   submit, exception, close and reopen transitions.
 - Trace: POST returns a background job; poll `/jobs/{id}` until DONE or FAILED,
-  then refresh trace, graph, reconciliation and recall tasks.
+  then refresh trace, graph, reconciliation and recall tasks. Polling is cancelled
+  when leaving the Recall tab or switching recall records. A failed trace can be
+  retried at most twice through the public `/jobs/{id}/retry` endpoint with a
+  reason and evidence reference.
 - Documents: multipart upload uses field `file`; poll `/documents/{id}` until
   REVIEW_REQUIRED, COMPLETED or FAILED. Authorized staff can review a document.
   Extracted field values and provenance references are displayed as untrusted
@@ -49,8 +52,11 @@ login. Backend error messages, error codes and correlation IDs are retained.
 - Simulation: `POST /demo/run` is visibly synthetic and is available only when
   the backend reports demo mode. It previews results and does not import them.
 
-Backend authorization is authoritative. The UI hides staff review controls for
-non-staff roles, but a 403 response is always respected. Recall closure remains
+Backend authorization is authoritative. The UI loads staff-only alert and
+reconciliation views only for ADMIN and REGULATORY_OFFICER, hides staff actions
+from other roles, and gates the synthetic simulation to staff in demo mode.
+Document and trace polling stop when leaving their respective tabs. A 403
+response is always respected. Recall closure remains
 a backend decision and can be rejected for uncertain totals, unresolved
 potential quantities, unaccounted units or missing verified evidence.
 
@@ -65,5 +71,8 @@ npm run build
 ```
 
 Compose build/start and authenticated browser checks require Docker, the
-backend services, and demo credentials from the root `.env`. Do not use
-patient or confidential data in this demonstration.
+backend services, and demo credentials from the root `.env`. The full Compose
+profile also requires the AI and supply-chain peer images; these must be present
+before claiming the full-stack trace path is verified. The frontend branch alone
+cannot verify live browser login or restricted-role behavior without running
+that environment. Do not use patient or confidential data in this demonstration.
