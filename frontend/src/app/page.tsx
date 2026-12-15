@@ -6,7 +6,7 @@ import {
   ApiError, clearAccessToken, createRecall, getAccessToken, getAlertResolution,
   getAlerts, getCurrentUser, getDashboard, getDocument, getJob, getRecall,
   getRecallGraph, getRecallTasks, getReconciliation, getRecalls, getTrace,
-  recallDecision, reviewAlert, reviewDocument, startTrace,
+  recallDecision, reviewAlert, reviewDocument, startTrace, retryJob,
   uploadDocument, runDemoSimulation, type Alert, type Dashboard, type DocumentRecord,
   type Graph, type Job, type Recall, type Reconciliation, type Resolution,
   type Task, type Trace, type UploadedDocument, type User
@@ -265,7 +265,7 @@ export default function Home() {
             {document.status === "FAILED" && <p className="mt-2 text-sm text-red-700">Processing failed. Ask an authorized operator to inspect the backend job.</p>}
           </div>}</section>}
 
-        {tab === "Simulation" && <section className="rounded-xl border bg-white p-5"><h3 className="font-bold">Synthetic simulation preview</h3><p className="mt-2 text-sm text-slate-500">This calls the public demo endpoint only. Results are synthetic and are not imported into recall records.</p><button onClick={() => void handleSimulation()} disabled={!dashboard?.demo || loading} className="mt-4 rounded bg-amber-700 px-4 py-2 text-sm text-white disabled:opacity-40">Run seed 42 preview</button>{!dashboard?.demo && <p className="mt-2 text-sm text-amber-700">Simulation is disabled because backend demo mode is not enabled.</p>}{simulation !== null && simulation !== undefined && <pre className="mt-4 max-h-96 overflow-auto rounded bg-slate-950 p-4 text-xs text-green-200">{JSON.stringify(simulation, null, 2)}</pre>}</section>}
+        {tab === "Simulation" && <section className="rounded-xl border bg-white p-5"><h3 className="font-bold">Synthetic simulation preview</h3><p className="mt-2 text-sm text-slate-500">This calls the public demo endpoint only. Results are synthetic and are not imported into recall records.</p><button onClick={() => void handleSimulation()} disabled={!dashboard?.demo || !canStaffReview || loading} className="mt-4 rounded bg-amber-700 px-4 py-2 text-sm text-white disabled:opacity-40">Run seed 42 preview</button>{!dashboard?.demo && <p className="mt-2 text-sm text-amber-700">Simulation is disabled because backend demo mode is not enabled.</p>}{dashboard?.demo && !canStaffReview && <p className="mt-2 text-sm text-amber-700">Simulation is restricted to authorized staff roles.</p>}{simulation !== null && simulation !== undefined && <pre className="mt-4 max-h-96 overflow-auto rounded bg-slate-950 p-4 text-xs text-green-200">{JSON.stringify(simulation, null, 2)}</pre>}</section>}
       </section>
     </main>
   );
