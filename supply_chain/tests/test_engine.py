@@ -37,8 +37,109 @@ def test_shared_trace_fixture(monkeypatch):
     assert body["batch_id"] == payload["batch"]["id"]
     assert body["unit"] == payload["batch"]["unit"]
     assert body["unknown"] == 50
-    assert body["locations"] == fixture("recalls-trace")["response"]["locations"]
+    assert sum(location["quantity"] for location in body["locations"]) == 950
+    assert {location["organization_id"]: location["potential"] for location in body["locations"]} == {
+        "00000000-0000-0000-0000-000000000004": False,
+        "00000000-0000-0000-0000-000000000005": False,
+        "00000000-0000-0000-0000-000000000009": False,
+    }
     assert sum(location["quantity"] for location in body["locations"]) <= payload["batch"]["total"]
+
+
+def test_exact_inventory_replay_is_idempotent(monkeypatch):
+    monkeypatch.setenv("INTERNAL_TOKEN", "test-internal-token")
+    payload = fixture("recalls-trace")["request"]
+    original = client.post("/internal/v1/recalls/trace", headers=HEADERS, json=payload)
+    assert original.status_code == 200
+
+    replay_payload = fixture("recalls-trace")["request"]
+    replay_payload["inventory"].append(replay_payload["inventory"][0].copy())
+    replay = client.post("/internal/v1/recalls/trace", headers=HEADERS, json=replay_payload)
+    assert replay.status_code == 200
+    assert replay.json() == original.json()
+    assert replay.json()["unknown"] == 50
+    assert sum(location["quantity"] for location in replay.json()["locations"]) == 950
+
+
+def test_conflicting_inventory_uuid_is_order_independent(monkeypatch):
+    monkeypatch.setenv("INTERNAL_TOKEN", "test-internal-token")
+    payload = fixture("recalls-trace")["request"]
+    payload["inventory"].append({
+        "id": payload["inventory"][0]["id"],
+        "organization_id": payload["inventory"][0]["organization_id"],
+        "batch_id": payload["inventory"][0]["batch_id"],
+        "quantity": payload["inventory"][0]["quantity"] + 1,
+        "unit": payload["inventory"][0]["unit"],
+        "reference": payload["inventory"][0]["reference"],
+    })
+    forward = client.post("/internal/v1/recalls/trace", headers=HEADERS, json=payload)
+    payload["inventory"].reverse()
+    reverse = client.post("/internal/v1/recalls/trace", headers=HEADERS, json=payload)
+    assert forward.status_code == 422
+    assert reverse.status_code == 422
+    assert forward.json()["detail"]["code"] == "CONFLICTING_INVENTORY_RECORD_UUID"
+    assert reverse.json() == forward.json()
+
+
+def test_distinct_inventory_exceeding_batch_total_is_rejected(monkeypatch):
+    monkeypatch.setenv("INTERNAL_TOKEN", "test-internal-token")
+    payload = fixture("recalls-trace")["request"]
+    payload["inventory"].append({
+        "id": "00000000-0000-0000-0000-000000000999",
+        "organization_id": "00000000-0000-0000-0000-000000000006",
+        "batch_id": payload["batch"]["id"],
+        "quantity": 51,
+        "unit": "pack",
+        "reference": "synthetic/count/overage",
+    })
+    response = client.post("/internal/v1/recalls/trace", headers=HEADERS, json=payload)
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "INVENTORY_TOTAL_EXCEEDS_BATCH"
+    assert "exceeding batch total 1000" in response.text
+
+
+def test_small_reachable_holding_is_confirmed(monkeypatch):
+    monkeypatch.setenv("INTERNAL_TOKEN", "test-internal-token")
+    payload = fixture("recalls-trace")["request"]
+    payload["inventory"] = [payload["inventory"][1]]
+    response = client.post("/internal/v1/recalls/trace", headers=HEADERS, json=payload)
+    assert response.status_code == 200
+    location = response.json()["locations"][0]
+    assert location["quantity"] == 100
+    assert location["potential"] is False
+
+
+def test_genuinely_uncertain_holding_is_potential(monkeypatch):
+    monkeypatch.setenv("INTERNAL_TOKEN", "test-internal-token")
+    payload = fixture("recalls-trace")["request"]
+    payload["inventory"] = [{
+        "id": "00000000-0000-0000-0000-000000000998",
+        "organization_id": "00000000-0000-0000-0000-000000000006",
+        "batch_id": payload["batch"]["id"],
+        "quantity": 25,
+        "unit": payload["batch"]["unit"],
+        "reference": "synthetic/count/unreachable",
+    }]
+    response = client.post("/internal/v1/recalls/trace", headers=HEADERS, json=payload)
+    assert response.status_code == 200
+    assert response.json()["locations"][0]["potential"] is True
+
+
+def test_unknown_total_and_mixed_units_preserve_uncertainty(monkeypatch):
+    monkeypatch.setenv("INTERNAL_TOKEN", "test-internal-token")
+    payload = fixture("recalls-trace")["request"]
+    payload["batch"]["total"] = None
+    payload["inventory"].append({
+        "id": "00000000-0000-0000-0000-000000000997",
+        "organization_id": "00000000-0000-0000-0000-000000000006",
+        "batch_id": payload["batch"]["id"],
+        "quantity": 25,
+        "unit": "bottle",
+        "reference": "synthetic/count/mixed",
+    })
+    response = client.post("/internal/v1/recalls/trace", headers=HEADERS, json=payload)
+    assert response.status_code == 200
+    assert response.json()["unknown"] is None
 
 
 def test_shared_notification_fixture(monkeypatch):
@@ -116,5 +217,5 @@ def test_trace_cycle_mixed_units_and_quantity_totals(monkeypatch):
     response = client.post("/internal/v1/recalls/trace", headers=HEADERS, json=payload)
     assert response.status_code == 200
     body = response.json()
-    assert body["unknown"] == 50
+    assert body["unknown"] is None
     assert all(location["quantity"] >= 0 for location in body["locations"])

@@ -62,6 +62,31 @@ def graph_build(req: Build) -> Graph:
 
 @app.post("/internal/v1/recalls/trace", dependencies=[Depends(require_internal_token)])
 def trace(req: TraceRequest):
+    unique_inventory = {}
+    for inv in req.inventory:
+        record_id = str(inv.id)
+        previous = unique_inventory.get(record_id)
+        if previous is not None:
+            identity_fields = (
+                "organization_id",
+                "batch_id",
+                "quantity",
+                "unit",
+                "reference",
+            )
+            previous_values = previous.model_dump(mode="json")
+            current_values = inv.model_dump(mode="json")
+            if any(previous_values[field] != current_values[field] for field in identity_fields):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail={
+                        "code": "CONFLICTING_INVENTORY_RECORD_UUID",
+                        "message": f"Inventory record UUID {record_id} is reused with conflicting values.",
+                    },
+                )
+        else:
+            unique_inventory[record_id] = inv
+
     reachable = set()
     manufacturer_id = str(req.batch.product.manufacturer_id)
     queue = [manufacturer_id]
@@ -80,17 +105,20 @@ def trace(req: TraceRequest):
 
     locations = []
     accounted = set()
-    for inv in req.inventory:
+    matching_inventory = []
+    for inv in unique_inventory.values():
         if str(inv.batch_id) != str(req.batch.id):
             continue
+        matching_inventory.append(inv)
+
+    for inv in matching_inventory:
         oid = str(inv.organization_id)
         if oid in accounted:
             continue
         accounted.add(oid)
         matching = [
-            r for r in req.inventory
-            if str(r.batch_id) == str(req.batch.id)
-            and str(r.organization_id) == oid
+            r for r in matching_inventory
+            if str(r.organization_id) == oid
         ]
         quantity = sum(r.quantity for r in matching if r.unit == req.batch.unit)
         matching_references = [r.reference for r in matching if r.unit == req.batch.unit]
@@ -98,8 +126,7 @@ def trace(req: TraceRequest):
         if not references:
             continue
         uncertain_unit = any(r.unit != req.batch.unit for r in matching)
-        low_quantity = req.batch.total is not None and quantity <= max(1, req.batch.total // 10)
-        potential = oid not in reachable or uncertain_unit or low_quantity
+        potential = oid not in reachable or uncertain_unit
         locations.append({
             "organization_id": inv.organization_id,
             "quantity": quantity,
@@ -107,13 +134,24 @@ def trace(req: TraceRequest):
             "reference": references[0],
         })
 
-    matching_quantity = sum(
-        r.quantity for r in req.inventory
-        if str(r.batch_id) == str(req.batch.id) and r.unit == req.batch.unit
-    )
+    matching_quantity = sum(r.quantity for r in matching_inventory if r.unit == req.batch.unit)
+    if req.batch.total is not None and matching_quantity > req.batch.total:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "code": "INVENTORY_TOTAL_EXCEEDS_BATCH",
+                "message": (
+                    f"Distinct inventory records in unit {req.batch.unit} total "
+                    f"{matching_quantity}, exceeding batch total {req.batch.total}."
+                ),
+            },
+        )
+
     unknown = None
     if req.batch.total is not None:
-        unknown = max(0, req.batch.total - matching_quantity)
+        has_mixed_units = any(r.unit != req.batch.unit for r in matching_inventory)
+        if not has_mixed_units:
+            unknown = req.batch.total - matching_quantity
 
     return {
         "batch_id": req.batch.id,
