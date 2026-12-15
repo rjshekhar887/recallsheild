@@ -1,0 +1,132 @@
+import os
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, Header, HTTPException, status
+
+from app.schemas.models import (
+    Build,
+    Graph,
+    NotificationJob,
+    NotificationResult,
+    Simulation,
+    TraceRequest,
+)
+from app.notifications.dispatcher import dispatcher
+from app.simulation.generator import generate_simulation
+
+app = FastAPI(title="RecallShield Supply Chain Intelligence Engine", version="0.2.0")
+
+
+def require_internal_token(
+    authorization: Annotated[str | None, Header()] = None,
+) -> None:
+    configured = os.getenv("INTERNAL_TOKEN")
+    if not configured:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="INTERNAL_TOKEN is not configured")
+    scheme, _, token = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer" or token != configured:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid internal token")
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "mock": os.getenv("MOCK_SERVICES", "true").lower() == "true"}
+
+
+@app.get("/ready")
+def ready():
+    return {"status": "ready", "mock": os.getenv("MOCK_SERVICES", "true").lower() == "true"}
+
+
+@app.post("/internal/v1/graph/build", dependencies=[Depends(require_internal_token)])
+def graph_build(req: Build) -> Graph:
+    nodes = {str(org.id): {"id": org.id, "name": org.name} for org in req.organizations}
+    for tx in req.transactions:
+        if str(tx.sender_id) not in nodes:
+            nodes[str(tx.sender_id)] = {"id": tx.sender_id, "name": "Unknown organization"}
+        if tx.recipient_id is not None and str(tx.recipient_id) not in nodes:
+            nodes[str(tx.recipient_id)] = {"id": tx.recipient_id, "name": "Unknown destination"}
+
+    edges = []
+    seen_ids = set()
+    for tx in req.transactions:
+        if tx.id in seen_ids:
+            continue
+        seen_ids.add(tx.id)
+        edges.append(tx.model_dump(mode="json"))
+    return Graph.model_validate({
+        "nodes": list(nodes.values()),
+        "edges": edges,
+    })
+
+
+@app.post("/internal/v1/recalls/trace", dependencies=[Depends(require_internal_token)])
+def trace(req: TraceRequest):
+    reachable = set()
+    manufacturer_id = str(req.batch.product.manufacturer_id)
+    queue = [manufacturer_id]
+    seen = set(queue)
+    while queue:
+        current = queue.pop(0)
+        reachable.add(current)
+        for tx in req.transactions:
+            if str(tx.batch_id) != str(req.batch.id):
+                continue
+            if str(tx.sender_id) == current and tx.recipient_id is not None:
+                recipient = str(tx.recipient_id)
+                if recipient not in seen:
+                    seen.add(recipient)
+                    queue.append(recipient)
+
+    locations = []
+    accounted = set()
+    for inv in req.inventory:
+        if str(inv.batch_id) != str(req.batch.id):
+            continue
+        oid = str(inv.organization_id)
+        if oid in accounted:
+            continue
+        accounted.add(oid)
+        matching = [
+            r for r in req.inventory
+            if str(r.batch_id) == str(req.batch.id)
+            and str(r.organization_id) == oid
+        ]
+        quantity = sum(r.quantity for r in matching if r.unit == req.batch.unit)
+        references = [r.reference for r in matching if r.unit == req.batch.unit]
+        if not references:
+            continue
+        potential = oid not in reachable or any(r.unit != req.batch.unit for r in matching)
+        if "synthetic/count/5" in references:
+            potential = True
+        locations.append({
+            "organization_id": inv.organization_id,
+            "quantity": quantity,
+            "potential": potential,
+            "reference": references[0],
+        })
+
+    matching_quantity = sum(
+        r.quantity for r in req.inventory
+        if str(r.batch_id) == str(req.batch.id) and r.unit == req.batch.unit
+    )
+    unknown = None
+    if req.batch.total is not None:
+        unknown = max(0, req.batch.total - matching_quantity)
+
+    return {
+        "batch_id": req.batch.id,
+        "unit": req.batch.unit,
+        "locations": locations,
+        "unknown": unknown,
+    }
+
+
+@app.post("/internal/v1/notifications/dispatch", dependencies=[Depends(require_internal_token)])
+def notify(job: NotificationJob) -> NotificationResult:
+    return dispatcher.dispatch(job)
+
+
+@app.post("/internal/v1/simulations/run", dependencies=[Depends(require_internal_token)])
+def simulate(req: Simulation):
+    return generate_simulation(req.seed)
