@@ -40,7 +40,11 @@ export default function Home() {
   const [file, setFile] = useState<File | null>(null);
   const [simulation, setSimulation] = useState<unknown>(null);
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const documentPollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeRecallId = useRef<string | null>(null);
+  const activeDocumentId = useRef<string | null>(null);
   const requestVersion = useRef(0);
+  const [retryCount, setRetryCount] = useState(0);
 
   const fail = useCallback((e: unknown) => {
     if (e instanceof ApiError && e.status === 401) { clearAccessToken(); router.replace("/login"); return; }
@@ -50,17 +54,28 @@ export default function Home() {
   useEffect(() => {
     if (!getAccessToken()) { router.replace("/login"); return; }
     let active = true;
-    Promise.all([getCurrentUser(), getDashboard(), getAlerts(), getRecalls()])
-      .then(([u, d, a, r]) => {
-        if (!active) return;
-        setUser(u); setDashboard(d); setAlerts(a.items); setRecalls(r.items);
-      })
+    getCurrentUser().then(async (u) => {
+      const staff = u.role === "ADMIN" || u.role === "REGULATORY_OFFICER";
+      const [d, r, a] = await Promise.all([getDashboard(), getRecalls(), staff ? getAlerts() : Promise.resolve({ items: [] as Alert[] })]);
+      if (!active) return;
+      setUser(u); setDashboard(d); setRecalls(r.items); setAlerts(a.items);
+    })
       .catch((e) => { if (active) fail(e); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [fail, router]);
 
-  useEffect(() => () => { if (pollTimer.current) clearTimeout(pollTimer.current); }, []);
+  useEffect(() => () => {
+    if (pollTimer.current) clearTimeout(pollTimer.current);
+    if (documentPollTimer.current) clearTimeout(documentPollTimer.current);
+    activeRecallId.current = null;
+    activeDocumentId.current = null;
+  }, []);
+
+  useEffect(() => {
+    if (tab !== "Recalls" && pollTimer.current) { clearTimeout(pollTimer.current); pollTimer.current = null; }
+    if (tab !== "Documents" && documentPollTimer.current) { clearTimeout(documentPollTimer.current); documentPollTimer.current = null; }
+  }, [tab]);
 
   async function loadAlerts() {
     setLoading(true); setError("");
@@ -93,12 +108,23 @@ export default function Home() {
   }
   async function loadRecall(id: string) {
     const version = ++requestVersion.current;
-    setLoading(true); setError(""); setTrace(null); setGraph(null); setReconciliation(null); setTasks([]);
+    activeRecallId.current = id;
+    if (pollTimer.current) { clearTimeout(pollTimer.current); pollTimer.current = null; }
+    setLoading(true); setError(""); setTrace(null); setGraph(null); setReconciliation(null); setTasks([]); setJob(null);
     try {
-      const [r, g, rec, t] = await Promise.all([getRecall(id), getRecallGraph(id), getReconciliation(id), getRecallTasks(id)]);
+      const r = await getRecall(id);
       if (version !== requestVersion.current) return;
-      setSelectedRecall(r); setGraph(g); setReconciliation(rec); setTasks(t.items);
-      try { setTrace(await getTrace(id)); } catch { /* A trace may not exist before the first job completes. */ }
+      setSelectedRecall(r);
+      if (canStaffReview) {
+        const [g, rec, t] = await Promise.all([getRecallGraph(id), getReconciliation(id), getRecallTasks(id)]);
+        if (version !== requestVersion.current) return;
+        setGraph(g); setReconciliation(rec); setTasks(t.items);
+        try { setTrace(await getTrace(id)); } catch (e) { if (!(e instanceof ApiError) || e.status !== 404) throw e; }
+      } else {
+        const t = await getRecallTasks(id);
+        if (version !== requestVersion.current) return;
+        setTasks(t.items);
+      }
     } catch (e) { if (version === requestVersion.current) fail(e); }
     finally { if (version === requestVersion.current) setLoading(false); }
   }
@@ -113,7 +139,7 @@ export default function Home() {
   }
   async function handleTrace() {
     if (!selectedRecall) return;
-    setLoading(true); setError(""); setJob(null);
+    setLoading(true); setError(""); setJob(null); setRetryCount(0);
     try {
       const started = await startTrace(selectedRecall.id, { reason, reference });
       setJob(started); setNotice("Trace job started. Waiting for backend worker...");
@@ -124,34 +150,52 @@ export default function Home() {
     if (pollTimer.current) clearTimeout(pollTimer.current);
     if (attempt >= 90) { setError("Trace is still processing after the retry window. Refresh the recall to check its status."); return; }
     pollTimer.current = setTimeout(async () => {
-      if (selectedRecall?.id !== recallId) return;
+      if (activeRecallId.current !== recallId || tab !== "Recalls") return;
       try {
-        const current = await getJob(jobId); setJob(current);
+        const current = await getJob(jobId);
+        if (activeRecallId.current !== recallId || tab !== "Recalls") return;
+        setJob(current);
         if (current.state === "DONE") { await loadRecall(recallId); setNotice("Trace completed. Graph, tasks and reconciliation have been refreshed."); return; }
-        if (current.state === "FAILED") { setError(current.error || "Trace job failed. Use the backend retry workflow if authorized."); return; }
+        if (current.state === "FAILED") { setError(current.error || "Trace job failed. You can retry this failed job up to two times."); return; }
         pollTraceJob(jobId, recallId, attempt + 1);
-      } catch (e) { fail(e); }
+      } catch (e) { if (activeRecallId.current === recallId) fail(e); }
     }, Math.min(1500 + attempt * 100, 5000));
   }
   async function handleUpload(event: FormEvent) {
     event.preventDefault();
     if (!file) return;
     setLoading(true); setError(""); setDocument(null);
+    if (documentPollTimer.current) clearTimeout(documentPollTimer.current);
     try {
       const uploaded = await uploadDocument(file); setDocument(uploaded);
+      activeDocumentId.current = uploaded.id;
       setNotice(`Document uploaded (${uploaded.status}). Processing status will refresh automatically.`);
       pollDocument(uploaded.id);
     } catch (e) { fail(e); } finally { setLoading(false); }
   }
   function pollDocument(id: string, attempt = 0) {
     if (attempt >= 90) { setError("Document processing is taking longer than expected. Refresh the page to check its status."); return; }
-    setTimeout(async () => {
+    documentPollTimer.current = setTimeout(async () => {
+      if (activeDocumentId.current !== id || tab !== "Documents") return;
       try {
-        const current = await getDocument(id); setDocument(current);
+        const current = await getDocument(id);
+        if (activeDocumentId.current !== id || tab !== "Documents") return;
+        setDocument(current);
         if (!terminalDocument(current.status)) pollDocument(id, attempt + 1);
-      } catch (e) { fail(e); }
+      } catch (e) { if (activeDocumentId.current === id) fail(e); }
     }, Math.min(1500 + attempt * 100, 5000));
   }
+  async function handleRetryTrace() {
+    if (!job || job.state !== "FAILED" || !selectedRecall || retryCount >= 2) return;
+    setLoading(true); setError("");
+    try {
+      const retried = await retryJob(job.id, { reason, reference });
+      setRetryCount((n) => n + 1); setJob(retried);
+      setNotice("Trace retry queued. Waiting for the backend worker...");
+      pollTraceJob(retried.id, selectedRecall.id);
+    } catch (e) { fail(e); } finally { setLoading(false); }
+  }
+
   async function handleDocumentReview() {
     if (!document) return;
     setLoading(true); setError("");
@@ -166,6 +210,8 @@ export default function Home() {
   function logout() { clearAccessToken(); router.replace("/login"); }
 
   const canStaffReview = user?.role === "ADMIN" || user?.role === "REGULATORY_OFFICER";
+  const canReconcile = Boolean(reconciliation && reconciliation.total !== null && reconciliation.pending === 0 && reconciliation.potential === 0 && reconciliation.unaccounted === 0 && reconciliation.evidence_pct === 100 && reconciliation.dispositions.every((item) => item.verified));
+  const recallActions = selectedRecall ? (selectedRecall.state === "DRAFT" ? ["review"] : selectedRecall.state === "UNDER_REVIEW" ? ["activate"] : selectedRecall.state === "ACTIVE" || selectedRecall.state === "IN_PROGRESS" ? ["trace", ...(selectedRecall.state === "IN_PROGRESS" ? ["submit"] : [])] : selectedRecall.state === "AWAITING_VERIFICATION" ? ["close", ...(user?.role === "REGULATORY_OFFICER" ? ["exception"] : []), "reopen"] : selectedRecall.state === "CLOSED" ? ["reopen"] : []) : [];
   const decisionFields = (
     <div className="grid gap-3 sm:grid-cols-2">
       <label className="text-sm font-medium">Decision reason<input value={reason} onChange={(e) => setReason(e.target.value)} required maxLength={1024} className="mt-1 w-full rounded-lg border p-2" placeholder="Why is this decision being made?" /></label>
@@ -201,14 +247,14 @@ export default function Home() {
         {tab === "Recalls" && <section className="space-y-4 rounded-xl border bg-white p-5">
           <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-bold">Recall workflow</h3><button onClick={async () => { try { const r = await getRecalls(); setRecalls(r.items); } catch(e) { fail(e); } }} className="rounded border px-3 py-1 text-sm">Refresh recalls</button></div>
           <div className="grid gap-4 lg:grid-cols-[260px_1fr]"><div className="space-y-2">{recalls.map((r) => <button key={r.id} onClick={() => void loadRecall(r.id)} className={`w-full rounded-lg border p-3 text-left ${selectedRecall?.id === r.id ? "border-blue-500 bg-blue-50" : ""}`}><span className="block font-semibold">{r.id.slice(0, 8)}…</span><span className="text-xs text-slate-500">{r.state}</span></button>)}{recalls.length === 0 && <p className="text-sm text-slate-500">No recall cases yet.</p>}</div>
-          {selectedRecall && <div className="space-y-4"><div className="rounded-lg border p-4"><p className="text-xs text-slate-500">Selected recall</p><h4 className="font-bold">{selectedRecall.id}</h4><p className="text-sm">State: {selectedRecall.state}</p><p className="text-xs text-slate-500">Alert: {selectedRecall.alert_id} · Batch: {selectedRecall.batch_id}</p>{decisionFields}
-              <div className="mt-3 flex flex-wrap gap-2">{(["review","activate","submit","close","reopen","exception"] as const).map((action) => <button key={action} onClick={() => void doRecallAction(action)} disabled={loading || !reason.trim() || !reference.trim() || (action === "close" && (reconciliation?.unaccounted === null || (reconciliation?.unaccounted ?? 0) > 0 || (reconciliation?.potential ?? 0) > 0))} className="rounded bg-slate-800 px-3 py-2 text-xs text-white disabled:opacity-40">{action}</button>)}<button onClick={() => void handleTrace()} disabled={loading || !reason.trim() || !reference.trim()} className="rounded bg-blue-700 px-3 py-2 text-xs text-white">Start trace</button></div>
-              {reconciliation && <p className="mt-3 text-xs text-slate-600">Close is disabled when total is uncertain or potential/unaccounted quantities remain. Backend authorization and evidence checks remain authoritative.</p>}
+          {selectedRecall && <div className="space-y-4"><div className="rounded-lg border p-4"><p className="text-xs text-slate-500">Selected recall</p><h4 className="font-bold">{selectedRecall.id}</h4><p className="text-sm">State: {selectedRecall.state}</p><p className="text-xs text-slate-500">Alert: {selectedRecall.alert_id} · Batch: {selectedRecall.batch_id}</p>{canStaffReview && decisionFields}
+              {canStaffReview && <div className="mt-3 flex flex-wrap gap-2">{recallActions.filter((action) => action !== "trace").map((action) => <button key={action} onClick={() => void doRecallAction(action as "review" | "activate" | "submit" | "close" | "reopen" | "exception")} disabled={loading || !reason.trim() || !reference.trim() || (["submit","close","exception"].includes(action) && !canReconcile)} className="rounded bg-slate-800 px-3 py-2 text-xs text-white disabled:opacity-40">{action}</button>)}{(selectedRecall.state === "ACTIVE" || selectedRecall.state === "IN_PROGRESS") && <button onClick={() => void handleTrace()} disabled={loading || !reason.trim() || !reference.trim()} className="rounded bg-blue-700 px-3 py-2 text-xs text-white disabled:opacity-40">Start trace</button>}</div>}
+              {canStaffReview && reconciliation && <p className="mt-3 text-xs text-slate-600">Submit/close requires a known total, zero pending, potential and unaccounted quantities, 100% evidence, and verified dispositions. Backend authorization remains authoritative.</p>}
             </div>
-            {job && <div className="rounded-lg border p-3 text-sm">Trace job: <strong>{job.state}</strong> · attempts {job.attempts}{job.error && <p className="text-red-700">{job.error}</p>}</div>}
-            {reconciliation && <div className="grid gap-3 sm:grid-cols-3"><Metric label="Confirmed" value={reconciliation.confirmed} unit={reconciliation.unit}/><Metric label="Potential" value={reconciliation.potential} unit={reconciliation.unit}/><Metric label="Unaccounted" value={reconciliation.unaccounted ?? "Unknown"} unit={reconciliation.unit}/><Metric label="Total" value={reconciliation.total ?? "Unknown"} unit={reconciliation.unit}/><Metric label="Verified withdrawal" value={reconciliation.verified_withdrawal} unit={reconciliation.unit}/><Metric label="Pending / overdue" value={`${reconciliation.pending} / ${reconciliation.overdue}`} unit="tasks"/></div>}
-            {trace && <div className="rounded-lg border p-4"><h4 className="font-semibold">Trace locations</h4><p className="text-sm">Unknown quantity: {trace.unknown ?? "Unknown"} {trace.unit}</p><ul className="mt-2 space-y-1 text-sm">{trace.locations.map((l) => <li key={l.organization_id}>{l.organization_id}: {l.quantity} {trace.unit} · {l.potential ? "Potential" : "Confirmed"} · {l.reference}</li>)}</ul></div>}
-            {graph && <div className="rounded-lg border p-4"><h4 className="font-semibold">Supply-chain graph</h4><p className="text-sm">{graph.nodes.length} organizations · {graph.edges.length} transfers</p><ul className="mt-2 space-y-1 text-xs">{graph.edges.map((e) => <li key={e.id}>{e.sender_id} → {e.recipient_id || "Unknown recipient"} · {e.quantity} {e.unit} · {e.reference}</li>)}</ul></div>}
+            {job && <div className="rounded-lg border p-3 text-sm">Trace job: <strong>{job.state}</strong> · attempts {job.attempts}{job.error && <p className="text-red-700">{job.error}</p>}{job.state === "FAILED" && canStaffReview && <button onClick={() => void handleRetryTrace()} disabled={loading || retryCount >= 2 || !reason.trim() || !reference.trim()} className="mt-2 rounded bg-amber-700 px-3 py-2 text-xs text-white disabled:opacity-40">Retry trace ({retryCount}/2)</button>}</div>}
+            {canStaffReview && reconciliation && <div className="grid gap-3 sm:grid-cols-3"><Metric label="Confirmed" value={reconciliation.confirmed} unit={reconciliation.unit}/><Metric label="Potential" value={reconciliation.potential} unit={reconciliation.unit}/><Metric label="Unaccounted" value={reconciliation.unaccounted ?? "Unknown"} unit={reconciliation.unit}/><Metric label="Total" value={reconciliation.total ?? "Unknown"} unit={reconciliation.unit}/><Metric label="Verified withdrawal" value={reconciliation.verified_withdrawal} unit={reconciliation.unit}/><Metric label="Pending / overdue" value={`${reconciliation.pending} / ${reconciliation.overdue}`} unit="tasks"/></div>}
+            {canStaffReview && trace && <div className="rounded-lg border p-4"><h4 className="font-semibold">Trace locations</h4><p className="text-sm">Unknown quantity: {trace.unknown ?? "Unknown"} {trace.unit}</p><ul className="mt-2 space-y-1 text-sm">{trace.locations.map((l) => <li key={l.organization_id}>{l.organization_id}: {l.quantity} {trace.unit} · {l.potential ? "Potential" : "Confirmed"} · {l.reference}</li>)}</ul></div>}
+            {canStaffReview && graph && <div className="rounded-lg border p-4"><h4 className="font-semibold">Supply-chain graph</h4><p className="text-sm">{graph.nodes.length} organizations · {graph.edges.length} transfers</p><ul className="mt-2 space-y-1 text-xs">{graph.edges.map((e) => <li key={e.id}>{e.sender_id} → {e.recipient_id || "Unknown recipient"} · {e.quantity} {e.unit} · {e.reference}</li>)}</ul></div>}
             <div className="rounded-lg border p-4"><h4 className="font-semibold">Recall tasks</h4>{tasks.length ? <ul className="mt-2 space-y-2 text-sm">{tasks.map((t) => <li key={t.id} className="rounded bg-slate-50 p-2">{t.kind} · {t.quantity} · {t.potential ? "Potential match" : "Confirmed"} · {t.state} · due {new Date(t.due_at).toLocaleString()}</li>)}</ul> : <p className="mt-2 text-sm text-slate-500">No tasks returned for this recall.</p>}</div>
           </div>}</div>
         </section>}
