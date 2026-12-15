@@ -1,0 +1,13 @@
+{
+  "classification": "QUALITY_ALERT",
+  "product_name": "METOPROLOL SUCCINATE EXTENDED RELEASE TABLETS IP",
+  "batch_number": "GT3J026",
+  "evidence": {
+    "source_url": "https://cdsco.gov.in/opencms/resources/UploadCDSCOWeb/2018/UploadAlertsFiles/NSQ%20may-2024%20CDSCO%20Labs.pdf",
+    "mode": "HISTORICAL",
+    "published": null,
+    "excerpt": "METOPROLOL SUCCINATE EXTENDED RELEASE TABLETS IP",
+    "sha256": "23ccc398114c2f4ee10eaa06172a441ec45cb402b42d996f063dfe9fc2747749",
+    "reference": "CDSCO May 2024 NSQ, GT3J026"
+  }
+}

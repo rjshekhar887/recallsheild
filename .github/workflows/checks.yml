@@ -1,0 +1,105 @@
+name: RecallShield checks
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    branches: [develop, main]
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: rs_test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["127.0.0.1:5432:5432"]
+        options: --health-cmd="pg_isready -U postgres" --health-interval=5s --health-retries=10
+    env:
+      DATABASE_URL: postgresql+psycopg://postgres@127.0.0.1/rs_test
+      DEMO_MODE: "true"
+      MOCK_SERVICES: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          for key in JWT_SECRET POSTGRES_PASSWORD DEMO_PASSWORD INTERNAL_TOKEN; do
+            echo "$key=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+          done
+      - working-directory: backend
+        run: |
+          pip install -r requirements.txt
+          pip check
+          ruff check .
+          ruff format --check .
+          mypy app
+          python export.py
+          git diff --exit-code ../contracts
+          alembic upgrade head
+          alembic check
+          python -m pytest -q
+      - run: |
+          docker compose --profile full config -q
+          docker compose up --build -d --wait --wait-timeout 240
+          curl -fsS http://localhost:8000/ready
+          docker compose exec -T backend python scripts/demo.py
+          docker compose down
+      - run: pipx run pip-audit -r backend/requirements.txt
+  peers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: |
+          for dir in ai_engine supply_chain; do
+            if test -f "$dir/requirements.txt"; then
+              (cd "$dir"; python -m venv .venv; .venv/bin/pip install -r requirements.txt; .venv/bin/python -m pytest)
+            fi
+          done
+          if test -f frontend/package.json; then
+            (cd frontend; npm ci; npx --no-install tsc --noEmit; npm run build)
+          fi
+  full-stack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Detect assembled application
+        id: assembly
+        shell: bash
+        env:
+          TARGET_BRANCH: ${{ github.base_ref }}
+        run: |
+          # The supply service was originally submitted at the repository root.
+          has_module_files() {
+            test -n "$(git ls-files -- "$1/" ":(exclude)$1/.gitkeep")"
+          }
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$TARGET_BRANCH" == main || "$GITHUB_REF" == refs/heads/main ]] ||
+             { has_module_files ai_engine && has_module_files frontend && { has_module_files supply_chain || test -d app/tracing; }; }; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Assembly pending peer implementations" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Run recall using both internal services
+        if: steps.assembly.outputs.required == 'true'
+        env:
+          DEMO_MODE: "true"
+          MOCK_SERVICES: "false"
+        run: |
+          for dir in backend frontend ai_engine supply_chain; do
+            test -s "$dir/Dockerfile" || { echo "::error::Missing $dir/Dockerfile"; exit 1; }
+          done
+          for key in JWT_SECRET POSTGRES_PASSWORD DEMO_PASSWORD INTERNAL_TOKEN; do export "$key=$(openssl rand -hex 32)"; done
+          docker compose --profile full config -q
+          docker compose --profile full up --build -d --wait --wait-timeout 300
+          curl -fsS http://localhost:8000/ready
+          curl -fsS http://localhost:3000/ > /dev/null
+          docker compose exec -T backend python scripts/demo.py --real-services

@@ -1,0 +1,84 @@
+x-core: &core
+  build: ./backend
+  restart: on-failure
+  environment:
+    DATABASE_URL: postgresql+psycopg://core:${POSTGRES_PASSWORD:?use a hex password}@postgres:5432/rs_demo
+    JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+    DEMO_MODE: ${DEMO_MODE:-false}
+    MOCK_SERVICES: ${MOCK_SERVICES:-false}
+    DEMO_PASSWORD: ${DEMO_PASSWORD:-}
+    INTERNAL_TOKEN: ${INTERNAL_TOKEN:-}
+    AI_URL: ${AI_URL:-http://ai-engine:8001}
+    SUPPLY_URL: ${SUPPLY_URL:-http://supply-chain:8002}
+    CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000}
+    TIMEOUT_SECONDS: ${TIMEOUT_SECONDS:-8}
+    TASK_HOURS: ${TASK_HOURS:-24}
+    MAX_BYTES: ${MAX_BYTES:-5242880}
+x-health: &health
+  interval: 10s
+  timeout: 20s
+  retries: 10
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: core
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: rs_demo
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      <<: *health
+      test: ["CMD","pg_isready","-U","core","-d","rs_demo"]
+  backend:
+    <<: *core
+    depends_on:
+      postgres: {condition: service_healthy}
+    ports: ["127.0.0.1:8000:8000"]
+    command:
+      - sh
+      - -ec
+      - |
+        alembic upgrade head
+        if [ "$$DEMO_MODE" = true ]; then python -m app.seed; fi
+        exec uvicorn app.main:app --host 0.0.0.0 --port 8000
+    healthcheck:
+      <<: *health
+      test: ["CMD","python","-c","import urllib.request as u; u.urlopen('http://localhost:8000/ready')"]
+  worker:
+    <<: *core
+    depends_on:
+      backend: {condition: service_healthy}
+    command: ["python","-m","app.worker"]
+    healthcheck:
+      <<: *health
+      test: ["CMD","python","-c","from app.db import engine; engine.connect().close()"]
+  ai-engine:
+    profiles: [full]
+    build: ./ai_engine
+    environment: &peer
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-}
+      DEMO_MODE: ${DEMO_MODE:-true}
+    healthcheck:
+      <<: *health
+      test: ["CMD","python","-c","import urllib.request as u; u.urlopen('http://localhost:8001/health')"]
+  supply-chain:
+    profiles: [full]
+    build: ./supply_chain
+    environment: *peer
+    healthcheck:
+      <<: *health
+      test: ["CMD","python","-c","import urllib.request as u; u.urlopen('http://localhost:8002/health')"]
+  frontend:
+    profiles: [full]
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8000/api/v1
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on:
+      backend: {condition: service_healthy}
+    healthcheck:
+      <<: *health
+      test: ["CMD","node","-e","fetch('http://127.0.0.1:3000').then(r=>process.exit(r.ok?0:1))"]
+volumes:
+  pgdata: {}
