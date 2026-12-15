@@ -3,6 +3,7 @@ import csv
 import hashlib
 import hmac
 import io
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from uuid import uuid4
 
@@ -123,22 +124,73 @@ def ingest_alert(request: AlertIngestRequest):
 def _csv_record_fields(row: dict[str, str | None], row_number: int) -> list[ExtractedField]:
     fields = []
     for column_number, (header, value) in enumerate(row.items(), start=1):
-        if not header or value is None or not value.strip():
+        if value is None or not value.strip():
             continue
         normalized_header = header.strip().lower().replace(" ", "_")
         name = CSV_FIELD_NAMES.get(normalized_header)
         if name is None:
             continue
-        original = value.strip()
-        normalized = original.upper() if name == "batch" else original
+        original = value
+        normalized = original.strip().upper() if name == "batch" else original.strip()
+        confidence = 0.8
+        if name == "quantity":
+            try:
+                parsed_quantity = Decimal(original.strip())
+                if not parsed_quantity.is_finite() or parsed_quantity < 0:
+                    raise InvalidOperation
+                normalized = format(parsed_quantity.normalize(), "f")
+            except InvalidOperation:
+                normalized = None
+                confidence = 0.0
         fields.append(ExtractedField(
             name=name,
             original=original,
             normalized=normalized,
-            confidence=0.8,
+            confidence=confidence,
             reference=f"csv/{row_number}/{column_number}",
         ))
     return fields
+
+
+def _extract_csv_records(content: bytes, document_id) -> list[ExtractedRecord]:
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError as error:
+        raise ValueError("CSV document must be UTF-8") from error
+
+    try:
+        reader = csv.reader(io.StringIO(text, newline=""), strict=True)
+        try:
+            headers = next(reader)
+        except StopIteration as error:
+            raise ValueError("CSV has no header row") from error
+
+        if not headers or any(not header.strip() for header in headers):
+            raise ValueError("CSV headers must be non-empty")
+        normalized_headers = [
+            header.strip().lower().replace(" ", "_")
+            for header in headers
+        ]
+        if len(set(normalized_headers)) != len(normalized_headers):
+            raise ValueError("CSV headers must be unique")
+
+        records = []
+        for row_number, values in enumerate(reader, start=2):
+            if not values or all(not value.strip() for value in values):
+                continue
+            if len(values) != len(headers):
+                raise ValueError(
+                    f"CSV row {row_number} has {len(values)} cells; expected {len(headers)}"
+                )
+            fields = _csv_record_fields(dict(zip(headers, values)), row_number)
+            if fields:
+                records.append(ExtractedRecord(document_id=document_id, fields=fields))
+    except csv.Error as error:
+        raise ValueError(f"Malformed CSV: {error}") from error
+
+    if not records:
+        raise ValueError("CSV has no usable records")
+    return records
 
 
 @app.post(
@@ -159,16 +211,9 @@ def extract_document(request: DocumentExtractRequest):
 
     if request.media_type == "text/csv":
         try:
-            text = content.decode("utf-8-sig")
-        except UnicodeDecodeError as error:
-            raise HTTPException(status_code=422, detail="CSV document must be UTF-8") from error
-        records = []
-        for row_number, row in enumerate(csv.DictReader(io.StringIO(text)), start=2):
-            fields = _csv_record_fields(row, row_number)
-            if fields:
-                records.append(ExtractedRecord(document_id=request.document_id, fields=fields))
-        if not records:
-            raise HTTPException(status_code=422, detail="CSV has no extractable records")
+            records = _extract_csv_records(content, request.document_id)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
         return DocumentExtractResponse(records=records)
 
     temporary_path = UPLOAD_DIRECTORY / f"{uuid4().hex}{MEDIA_SUFFIXES[request.media_type]}"

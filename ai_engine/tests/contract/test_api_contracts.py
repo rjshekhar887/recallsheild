@@ -50,6 +50,15 @@ def test_internal_routes_reject_missing_bearer_token():
     assert response.status_code == 401
 
 
+def test_internal_routes_reject_invalid_bearer_token():
+    response = client.post(
+        "/internal/v1/alerts/ingest",
+        json=load_contract_fixture("alerts-ingest")["request"],
+        headers={"Authorization": "Bearer wrong-token"},
+    )
+    assert response.status_code == 401
+
+
 def test_alert_ingest_matches_shared_contract_fixture():
     fixture = load_contract_fixture("alerts-ingest")
     response = client.post(
@@ -115,3 +124,53 @@ def test_document_extract_rejects_oversized_content(monkeypatch):
         headers={"Authorization": f"Bearer {TOKEN}"},
     )
     assert response.status_code == 413
+
+
+@pytest.mark.parametrize(
+    ("content", "expected_detail"),
+    [
+        (b"batch,quantity\nDEMO-0,40,unexpected\n", "row 2 has 3 cells; expected 2"),
+        (b"batch,quantity\nDEMO-0\n", "row 2 has 1 cells; expected 2"),
+        (b"batch,batch\nDEMO-0,DEMO-0\n", "headers must be unique"),
+        (b"batch,,quantity\nDEMO-0,x,40\n", "headers must be non-empty"),
+        (b'batch,quantity\n"DEMO-0,40\n', "Malformed CSV"),
+        (b"batch,quantity\n,\n", "no usable records"),
+    ],
+)
+def test_csv_rejects_structurally_invalid_documents(content, expected_detail):
+    response = post_csv(content)
+    assert response.status_code == 422
+    assert expected_detail in response.json()["detail"]
+
+
+def test_valid_csv_preserves_backend_document_id_original_values_and_provenance():
+    content = b"batch,quantity\n DEMO-0 ,not-a-number\n"
+
+    response = post_csv(content)
+
+    assert response.status_code == 200
+    record = response.json()["records"][0]
+    assert record["document_id"] == "00000000-0000-0000-0000-000000000190"
+    batch = next(field for field in record["fields"] if field["name"] == "batch")
+    quantity = next(field for field in record["fields"] if field["name"] == "quantity")
+    assert batch["original"] == " DEMO-0 "
+    assert batch["normalized"] == "DEMO-0"
+    assert batch["reference"] == "csv/2/1"
+    assert quantity["original"] == "not-a-number"
+    assert quantity["normalized"] is None
+    assert quantity["confidence"] == 0
+    assert quantity["reference"] == "csv/2/2"
+
+
+def post_csv(content: bytes):
+    request = {
+        "document_id": "00000000-0000-0000-0000-000000000190",
+        "media_type": "text/csv",
+        "content_base64": base64.b64encode(content).decode(),
+        "sha256": hashlib.sha256(content).hexdigest(),
+    }
+    return client.post(
+        "/internal/v1/documents/extract",
+        json=request,
+        headers={"Authorization": f"Bearer {TOKEN}"},
+    )

@@ -20,10 +20,13 @@ Health reports liveness. Readiness reports OCR and internal-token configuration.
 
 ### `POST /internal/v1/alerts/ingest`
 
-Accepts `source_url` and `mode`. The only currently supported source is the
-explicitly synthetic demonstration alert at `https://example.invalid/synthetic`.
-Its excerpt digest is verified before returning the shared `AlertInput` shape.
-Unknown sources/modes are rejected; there is no arbitrary fixture path selection.
+Accepts `{"source_url":"https://example.invalid/synthetic","mode":"SYNTHETIC"}`.
+That exact allowlisted source/mode pair is the only supported ingestion request.
+It returns one explicitly synthetic `QUALITY_ALERT`-classified sample, verifies
+the supporting excerpt's SHA-256 digest, and labels the evidence as `SYNTHETIC`.
+It does not ingest CDSCO or other government feeds, and it does not represent a
+formal recall order. Other source URLs or modes return HTTP 404; callers cannot
+select arbitrary fixture paths.
 
 ### `POST /internal/v1/documents/extract`
 
@@ -31,8 +34,12 @@ Accepts the shared JSON request with `document_id`, `media_type`, `content_base6
 and `sha256`. The decoded bytes are size-limited and their SHA-256 digest is checked.
 Returns the shared `Extraction` shape with document IDs, extracted fields,
 confidence, and source references. CSV quantities are read only from explicit
-quantity columns; invoice text quantities require a `Qty`, `Quantity`, or `Stock`
-label.
+quantity columns. CSV headers must be non-empty and unique; each nonblank row
+must have exactly the header width and valid CSV quoting. Invalid structure and
+files with no usable records return HTTP 422. Original cell text and 1-based
+row/column references are retained. Unparseable quantities have a null normalized
+value and zero confidence for review; quantities are never inferred from batch
+identifiers or medicine strengths.
 
 ### `POST /internal/v1/entities/resolve`
 
@@ -78,11 +85,12 @@ docker run --rm -p 8001:8001 -e INTERNAL_TOKEN="your-local-token" recallsheild-a
 The contract tests post the actual shared request fixtures and validate all three
 responses against the shared response shapes. Current local results:
 
-- `python -m pytest -q`: 15 passed.
+- `python -m pytest -q`: 23 passed.
 - `python -m ruff check app tests`: passed.
 - Docker image `recallsheild-ai-engine:verification` built successfully.
 - Container smoke test: `/health` returned `ok`; `/ready` returned `ready` with OCR
-  available; all three shared contract fixtures succeeded inside the container.
+  available; `alerts/ingest`, `documents/extract`, and `entities/resolve` each
+  returned HTTP 200 for their shared fixtures; an unsupported source returned 404.
 - Smoke-test container was removed after verification.
 
 Run the checks with:
