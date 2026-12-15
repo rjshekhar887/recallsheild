@@ -131,7 +131,7 @@ def test_document_extract_rejects_oversized_content(monkeypatch):
     [
         (b"batch,quantity\nDEMO-0,40,unexpected\n", "row 2 has 3 cells; expected 2"),
         (b"batch,quantity\nDEMO-0\n", "row 2 has 1 cells; expected 2"),
-        (b"batch,batch\nDEMO-0,DEMO-0\n", "headers must be unique"),
+        (b"batch,batch\nDEMO-0,DEMO-0\n", "Conflicting CSV headers after alias mapping"),
         (b"batch,,quantity\nDEMO-0,x,40\n", "headers must be non-empty"),
         (b'batch,quantity\n"DEMO-0,40\n', "Malformed CSV"),
         (b"batch,quantity\n,\n", "no usable records"),
@@ -174,3 +174,80 @@ def post_csv(content: bytes):
         json=request,
         headers={"Authorization": f"Bearer {TOKEN}"},
     )
+
+
+def test_alias_headers_conflict_after_canonical_mapping():
+    content = b"batch,batch_number,quantity\nLOT-A,LOT-B,40\n"
+
+    response = post_csv(content)
+
+    assert response.status_code == 422
+    assert "Conflicting CSV headers after alias mapping" in response.json()["detail"]
+    assert "batch: batch, batch_number" in response.json()["detail"]
+
+
+def test_medicine_aliases_also_conflict_after_canonical_mapping():
+    content = b"medicine,medicine_name\nAmoxicillin,Metformin\n"
+
+    response = post_csv(content)
+
+    assert response.status_code == 422
+    assert "Conflicting CSV headers after alias mapping" in response.json()["detail"]
+    assert "medicine_name: medicine, medicine_name" in response.json()["detail"]
+
+
+def test_single_alias_and_original_column_reference_are_preserved():
+    content = b'batch_number,quantity\nLOT-A,"40.50"\n'
+
+    response = post_csv(content)
+
+    assert response.status_code == 200
+    fields = response.json()["records"][0]["fields"]
+    batch = next(field for field in fields if field["name"] == "batch")
+    quantity = next(field for field in fields if field["name"] == "quantity")
+    assert batch["original"] == "LOT-A"
+    assert batch["normalized"] == "LOT-A"
+    assert batch["reference"] == "csv/2/1"
+    assert quantity["original"] == "40.50"
+    assert quantity["normalized"] == "40.50"
+    assert quantity["confidence"] == 0.8
+    assert quantity["reference"] == "csv/2/2"
+
+
+def test_large_quantity_is_reviewed_without_decimal_mutation():
+    content = b"batch,quantity\nLOT-A,12345678901234567890123456789\n"
+
+    response = post_csv(content)
+
+    assert response.status_code == 200
+    quantity = next(
+        field
+        for field in response.json()["records"][0]["fields"]
+        if field["name"] == "quantity"
+    )
+    assert quantity["original"] == "12345678901234567890123456789"
+    assert quantity["normalized"] is None
+    assert quantity["confidence"] == 0
+
+
+def test_delimiter_only_empty_row_checks_width_before_empty_policy():
+    content = b"batch,quantity\nLOT-A,2\n,,\n"
+
+    response = post_csv(content)
+
+    assert response.status_code == 422
+    assert "row 3 has 3 cells; expected 2" in response.json()["detail"]
+
+
+def test_valid_row_after_physical_blank_line_is_preserved():
+    content = b'batch,quantity\n\nLOT-A,"40"\n'
+
+    response = post_csv(content)
+
+    assert response.status_code == 200
+    record = response.json()["records"][0]
+    assert record["document_id"] == "00000000-0000-0000-0000-000000000190"
+    quantity = next(field for field in record["fields"] if field["name"] == "quantity")
+    assert quantity["original"] == "40"
+    assert quantity["normalized"] == "40"
+    assert quantity["reference"] == "csv/3/2"

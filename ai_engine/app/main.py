@@ -3,7 +3,7 @@ import csv
 import hashlib
 import hmac
 import io
-from decimal import Decimal, InvalidOperation
+import re
 from pathlib import Path
 from uuid import uuid4
 
@@ -51,6 +51,9 @@ CSV_FIELD_NAMES = {
     "manufacturer": "manufacturer",
     "quantity": "quantity",
 }
+MAX_QUANTITY_INTEGER_DIGITS = 15
+MAX_QUANTITY_FRACTION_DIGITS = 6
+QUANTITY_PATTERN = re.compile(r"^(?P<integer>\d+)(?:\.(?P<fraction>\d{1,6}))?$")
 
 
 @app.middleware("http")
@@ -134,14 +137,22 @@ def _csv_record_fields(row: dict[str, str | None], row_number: int) -> list[Extr
         normalized = original.strip().upper() if name == "batch" else original.strip()
         confidence = 0.8
         if name == "quantity":
-            try:
-                parsed_quantity = Decimal(original.strip())
-                if not parsed_quantity.is_finite() or parsed_quantity < 0:
-                    raise InvalidOperation
-                normalized = format(parsed_quantity.normalize(), "f")
-            except InvalidOperation:
+            quantity = original.strip()
+            match = QUANTITY_PATTERN.fullmatch(quantity)
+            if not match:
                 normalized = None
                 confidence = 0.0
+            else:
+                integer = match.group("integer")
+                fraction = match.group("fraction")
+                if len(integer) > MAX_QUANTITY_INTEGER_DIGITS or (
+                    fraction is not None
+                    and len(fraction) > MAX_QUANTITY_FRACTION_DIGITS
+                ):
+                    normalized = None
+                    confidence = 0.0
+                else:
+                    normalized = quantity
         fields.append(ExtractedField(
             name=name,
             original=original,
@@ -167,21 +178,47 @@ def _extract_csv_records(content: bytes, document_id) -> list[ExtractedRecord]:
 
         if not headers or any(not header.strip() for header in headers):
             raise ValueError("CSV headers must be non-empty")
-        normalized_headers = [
-            header.strip().lower().replace(" ", "_")
+        canonical_headers = [
+            CSV_FIELD_NAMES.get(
+                header.strip().lower().replace(" ", "_"),
+                header.strip().lower().replace(" ", "_"),
+            )
             for header in headers
         ]
-        if len(set(normalized_headers)) != len(normalized_headers):
-            raise ValueError("CSV headers must be unique")
+        conflicts = []
+        for canonical in set(canonical_headers):
+            original_headers = [
+                headers[index]
+                for index, mapped in enumerate(canonical_headers)
+                if mapped == canonical
+            ]
+            if len(original_headers) > 1:
+                conflicts.append(
+                    f"{canonical}: {', '.join(header.strip() or '<empty>' for header in original_headers)}"
+                )
+        if conflicts:
+            raise ValueError(
+                "Conflicting CSV headers after alias mapping: " + "; ".join(conflicts)
+            )
 
         records = []
-        for row_number, values in enumerate(reader, start=2):
-            if not values or all(not value.strip() for value in values):
+        previous_line = reader.line_num
+        while True:
+            row_number = previous_line + 1
+            try:
+                values = next(reader)
+            except StopIteration:
+                break
+            previous_line = reader.line_num
+
+            if not values:
                 continue
             if len(values) != len(headers):
                 raise ValueError(
                     f"CSV row {row_number} has {len(values)} cells; expected {len(headers)}"
                 )
+            if not values or all(not value.strip() for value in values):
+                continue
             fields = _csv_record_fields(dict(zip(headers, values)), row_number)
             if fields:
                 records.append(ExtractedRecord(document_id=document_id, fields=fields))

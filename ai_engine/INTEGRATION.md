@@ -40,6 +40,11 @@ files with no usable records return HTTP 422. Original cell text and 1-based
 row/column references are retained. Unparseable quantities have a null normalized
 value and zero confidence for review; quantities are never inferred from batch
 identifiers or medicine strengths.
+Supported quantity text is unsigned fixed-point decimal notation with 1-15
+integer digits and 0-6 fractional digits. Exponents, negatives, more than 15
+integer digits, more than 6 fractional digits, and malformed numeric text are
+marked for review with `normalized: null` and confidence `0`. Supported examples
+include `40`, `40.50`, and values within the fixed-point bounds.
 
 ### `POST /internal/v1/entities/resolve`
 
@@ -85,7 +90,7 @@ docker run --rm -p 8001:8001 -e INTERNAL_TOKEN="your-local-token" recallsheild-a
 The contract tests post the actual shared request fixtures and validate all three
 responses against the shared response shapes. Current local results:
 
-- `python -m pytest -q`: 23 passed.
+- `python -m pytest -q`: 29 passed.
 - `python -m ruff check app tests`: passed.
 - Docker image `recallsheild-ai-engine:verification` built successfully.
 - Container smoke test: `/health` returned `ok`; `/ready` returned `ready` with OCR
