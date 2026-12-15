@@ -6,9 +6,9 @@ import {
   ApiError, clearAccessToken, createRecall, getAccessToken, getAlertResolution,
   getAlerts, getCurrentUser, getDashboard, getDocument, getJob, getRecall,
   getRecallGraph, getRecallTasks, getReconciliation, getRecalls, getTrace,
-  login as unusedLogin, recallDecision, reviewAlert, reviewDocument, startTrace,
+  recallDecision, reviewAlert, reviewDocument, startTrace,
   uploadDocument, runDemoSimulation, type Alert, type Dashboard, type DocumentRecord,
-  type Graph, type Job, type Recall, type Reconciliation, type Resolution, type Role,
+  type Graph, type Job, type Recall, type Reconciliation, type Resolution,
   type Task, type Trace, type UploadedDocument, type User
 } from "@/lib/api";
 
