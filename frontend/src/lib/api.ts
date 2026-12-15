@@ -94,6 +94,7 @@ export const getRecallGraph = (id: string) => apiRequest<Graph>(`/recalls/${enco
 export const getReconciliation = (id: string) => apiRequest<Reconciliation>(`/recalls/${encodeURIComponent(id)}/reconciliation`);
 export const getRecallTasks = (id: string, page = 1, size = 25) => apiRequest<Page<Task>>(`/recalls/${encodeURIComponent(id)}/tasks${query(page, size)}`);
 export const getJob = (id: string) => apiRequest<Job>(`/jobs/${encodeURIComponent(id)}`);
+export const retryJob = (id: string, body: Decision) => apiRequest<Job>(`/jobs/${encodeURIComponent(id)}/retry`, { method: "POST", body: JSON.stringify(body) });
 export const getTasks = (page = 1, size = 25) => apiRequest<Page<Task>>(`/tasks${query(page, size)}`);
 export const getInventory = (page = 1, size = 25) => apiRequest(`/inventory${query(page, size)}`);
 export const getNotifications = (page = 1, size = 25) => apiRequest(`/notifications${query(page, size)}`);
